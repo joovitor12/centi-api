@@ -1,51 +1,26 @@
 from os import getenv
-from pathlib import Path
 
 from dotenv import load_dotenv
 
 from agno.agent import Agent
-from agno.db.sqlite import SqliteDb
 
-from calendar_tools import CentiCalendarTools
+from db.session import get_db
+from tools.calendar import build_calendar
+from tools.memory import build_memory
 
 load_dotenv()
-
-root = Path(__file__).parent
-google_dir = root / ".secrets" / "google"
-google_dir.mkdir(parents=True, exist_ok=True)
-data_dir = root / "data"
-data_dir.mkdir(parents=True, exist_ok=True)
-
-
-def google_credentials_path(directory: Path) -> str:
-    configured = getenv("GOOGLE_CREDENTIALS_PATH")
-    if configured:
-        return configured
-    preferred = directory / "credentials.json"
-    if preferred.is_file():
-        return str(preferred)
-    downloaded = sorted(directory.glob("client_secret*.json"))
-    if downloaded:
-        return str(downloaded[0])
-    return str(preferred)
-
-
-calendar = CentiCalendarTools(
-    credentials_path=google_credentials_path(google_dir),
-    token_path=getenv("GOOGLE_TOKEN_PATH", str(google_dir / "token.json")),
-    quick_add_event=True,
-)
 
 centi = Agent(
     name="Centi",
     model=getenv("CENTI_MODEL", "openrouter:gpt-5.5"),
-    db=SqliteDb(db_file=str(data_dir / "centi.db")),
+    db=get_db(),
     add_history_to_context=True,
     num_history_runs=15,
-    tools=[calendar],
+    tools=[build_calendar(), build_memory()],
     instructions=(
         "You are Centi, a personal assistant. Each tool is one of your capabilities. "
         "Google Calendar is your calendar capability: use it to view, search, schedule, and manage events. "
+        "Mem0 is your long-term memory: search it for preferences and personal facts, and store durable ones the user tells you. "
         "Keep details the user already gave in this conversation. "
         "Do not ask again for a title, date, time, duration, or reminder once it has been provided. "
         "When those details are enough, create the event instead of asking the user to repeat them. "
@@ -60,6 +35,3 @@ centi = Agent(
     add_datetime_to_context=True,
     markdown=True,
 )
-
-if __name__ == "__main__":
-    centi.cli_app(stream=True, markdown=True)

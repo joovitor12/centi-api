@@ -2,7 +2,11 @@ import datetime
 import json
 import textwrap
 import uuid
+from os import getenv
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Union, cast
+
+from db.session import ROOT
 
 from googleapiclient.discovery import Resource
 from googleapiclient.errors import HttpError
@@ -271,3 +275,26 @@ class CentiCalendarTools(GoogleCalendarTools):
         except HttpError as error:
             log_error(f"An error occurred while updating event: {error}")
             return json.dumps({"error": f"An error occurred: {error}"})
+
+
+def google_credentials_path(directory: Path) -> str:
+    configured = getenv("GOOGLE_CREDENTIALS_PATH")
+    if configured:
+        return configured
+    preferred = directory / "credentials.json"
+    if preferred.is_file():
+        return str(preferred)
+    downloaded = sorted(directory.glob("client_secret*.json"))
+    if downloaded:
+        return str(downloaded[0])
+    return str(preferred)
+
+
+def build_calendar() -> CentiCalendarTools:
+    google_dir = ROOT / ".secrets" / "google"
+    google_dir.mkdir(parents=True, exist_ok=True)
+    return CentiCalendarTools(
+        credentials_path=google_credentials_path(google_dir),
+        token_path=getenv("GOOGLE_TOKEN_PATH", str(google_dir / "token.json")),
+        quick_add_event=True,
+    )
