@@ -1,0 +1,15 @@
+[project]
+name = "centi-api"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "agno[sqlite]>=3.2.1",
+    "google-api-python-client>=2.202.0",
+    "google-auth-httplib2>=0.4.4",
+    "google-auth-oauthlib>=1.5.0",
+    "openai>=1.106.0",
+    "openrouter>=1.3.212",
+    "python-dotenv>=1.2.4",
+]

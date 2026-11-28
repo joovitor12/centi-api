@@ -62,6 +62,9 @@ local_settings.py
 db.sqlite3
 db.sqlite3-journal
 
+# Local agent session history
+data/
+
 # Flask stuff:
 instance/
 .webassets-cache
@@ -153,6 +156,11 @@ activemq-data/
 .env
 .envrc
 .venv
+
+# Google OAuth client and cached user token
+.secrets/
+credentials.json
+token.json
 env/
 venv/
 ENV/
