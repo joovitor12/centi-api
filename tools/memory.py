@@ -139,6 +139,35 @@ def build_memory() -> CentiMem0Tools:
     )
 
 
+def search_facts(query: str, limit: int = 3) -> list[str]:
+    """Facts already stored about a meeting, using the memory client the agent owns."""
+    text = " ".join(query.split())
+    if not text:
+        return []
+    tool = _existing_memory_tool()
+    user_id = tool.user_id or getenv("MEM0_USER_ID", "centi")
+    results = tool.client.search(query=text, filters={"user_id": user_id}, top_k=limit, threshold=0.3)
+    facts: list[str] = []
+    for row in _memory_list(results, "search"):
+        raw = row.get("memory") or row.get("text") or "" if isinstance(row, dict) else str(row)
+        fact = " ".join(str(raw).split())
+        if not fact or fact in facts:
+            continue
+        facts.append(fact[:180])
+        if len(facts) == limit:
+            break
+    return facts
+
+
+def _existing_memory_tool() -> CentiMem0Tools:
+    from agents.centi import centi
+
+    for tool in centi.tools:
+        if isinstance(tool, CentiMem0Tools):
+            return tool
+    raise RuntimeError("Centi has no memory tool")
+
+
 def _memory_list(results: Any, source: str) -> list:
     if isinstance(results, dict) and "results" in results:
         return results.get("results", [])

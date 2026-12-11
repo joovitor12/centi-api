@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: centi-api
+    runtime: python
+    plan: starter
+    region: oregon
+    buildCommand: uv sync --frozen
+    startCommand: uv run python -m app.server
+    healthCheckPath: /health
+    disk:
+      name: centi-data
+      mountPath: /var/centi
+      sizeGB: 1
+    envVars:
+      - key: CENTI_DATA_DIR
+        value: /var/centi
+      - key: CENTI_MODEL
+        value: openrouter:gpt-5.5
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: SLACK_TOKEN
+        sync: false
+      - key: SLACK_SIGNING_SECRET
+        sync: false
+      - key: GOOGLE_CREDENTIALS_JSON
+        sync: false
+      - key: GOOGLE_TOKEN_JSON
+        sync: false
+      - key: GMAIL_TOKEN_JSON
+        sync: false

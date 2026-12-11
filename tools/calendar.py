@@ -290,11 +290,32 @@ def google_credentials_path(directory: Path) -> str:
     return str(preferred)
 
 
+def google_dir() -> Path:
+    """Local secrets stay in .secrets. On Render they live on the persistent disk."""
+    if getenv("CENTI_DATA_DIR", "").strip():
+        path = Path(getenv("CENTI_DATA_DIR", "").strip()) / "google"
+    else:
+        path = ROOT / ".secrets" / "google"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def open_calendar() -> CentiCalendarTools:
+    """Calendar client that reads the saved token and never opens a browser."""
+    calendar = build_calendar()
+    auth = getattr(calendar, "_auth", None)
+    if auth is not None:
+        auth.interactive = False
+    return calendar
+
+
 def build_calendar() -> CentiCalendarTools:
-    google_dir = ROOT / ".secrets" / "google"
-    google_dir.mkdir(parents=True, exist_ok=True)
-    return CentiCalendarTools(
-        credentials_path=google_credentials_path(google_dir),
-        token_path=getenv("GOOGLE_TOKEN_PATH", str(google_dir / "token.json")),
+    directory = google_dir()
+    calendar = CentiCalendarTools(
+        credentials_path=google_credentials_path(directory),
+        token_path=getenv("GOOGLE_TOKEN_PATH", str(directory / "token.json")),
         quick_add_event=True,
     )
+    if getenv("RENDER") and getattr(calendar, "_auth", None) is not None:
+        calendar._auth.interactive = False
+    return calendar

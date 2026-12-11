@@ -6,7 +6,10 @@ from agno.agent import Agent
 
 from db.session import get_db
 from tools.calendar import build_calendar
+from tools.digest import DigestTools
+from tools.gmail import build_gmail
 from tools.memory import build_memory
+from tools.nudges import NudgeTools
 
 load_dotenv()
 
@@ -16,10 +19,12 @@ centi = Agent(
     db=get_db(),
     add_history_to_context=True,
     num_history_runs=15,
-    tools=[build_calendar(), build_memory()],
+    tools=[build_calendar(), build_gmail(), build_memory(), NudgeTools(), DigestTools()],
     instructions=(
         "You are Centi, a personal assistant. Each tool is one of your capabilities. "
         "Google Calendar is your calendar capability: use it to view, search, schedule, and manage events. "
+        "Gmail is your inbox, and it is read-only: use it to read and search mail. "
+        "Do not try to send, delete, or relabel mail. "
         "Mem0 is your long-term memory: search it for preferences and personal facts, and store durable ones the user tells you. "
         "Keep details the user already gave in this conversation. "
         "Do not ask again for a title, date, time, duration, or reminder once it has been provided. "
@@ -30,6 +35,18 @@ centi = Agent(
         "For a repeating event, pass a recurrence RRULE. "
         "For a reminder, pass reminder_minutes, such as [30] for 30 minutes before; "
         "use reminder_method popup unless the user asks for email. "
+        "When the user asks to be reminded or pinged at a time, use the Slack reminder tools "
+        "instead of a calendar popup. The morning briefing is sent automatically. "
+        "About 15 minutes before a calendar event, a Slack message is sent on its own with the time, the link, and anything remembered about it. "
+        "When the user wants you to jot something down without a clock time, save a loose note. "
+        "If they name a day, save that due date on the note. "
+        "Open notes are listed in the morning briefing. A note with a due day is chased in Slack on that day and each day after, until they say it is done. "
+        "When they say one is done or no longer needed, finish that note. "
+        "Use long-term memory for preferences and facts, not for these open tasks. "
+        "When the user names a subject they want to read about, save it for the daily newsletter. "
+        "The daily digest summarizes inbox mail from the last day through Gmail, leaving out promotions and social mail. "
+        "When the user sets a time for the newsletter or the email summary, save that digest time. It is separate from the morning briefing. "
+        "Write the newsletter and the email summary in English. "
         "Reply in English."
     ),
     add_datetime_to_context=True,
