@@ -85,10 +85,10 @@ def render_pdf(newsletter: Newsletter) -> bytes:
     pdf.add_page()
 
     pdf.set_font("DejaVu", "B", 22)
-    pdf.multi_cell(0, 10, newsletter.theme, new_x="LMARGIN", new_y="NEXT")
+    pdf.multi_cell(0, 10, newsletter.theme, align="L", new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("DejaVu", "", 10)
     pdf.set_text_color(110, 110, 110)
-    pdf.cell(0, 6, f"{heading_date(newsletter.day)} {newsletter.day.year} · Centi", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 6, f"{heading_date(newsletter.day)} {newsletter.day.year} · Centi", align="L", new_x="LMARGIN", new_y="NEXT")
     pdf.set_draw_color(200, 200, 200)
     pdf.line(pdf.l_margin, pdf.get_y() + 3, pdf.w - pdf.r_margin, pdf.get_y() + 3)
     pdf.ln(8)
@@ -96,7 +96,7 @@ def render_pdf(newsletter: Newsletter) -> bytes:
     pdf.set_text_color(30, 30, 30)
     if newsletter.overview:
         pdf.set_font("DejaVu", "", 12)
-        pdf.multi_cell(0, 6.5, newsletter.overview, new_x="LMARGIN", new_y="NEXT")
+        pdf.multi_cell(0, 6.5, newsletter.overview, align="L", new_x="LMARGIN", new_y="NEXT")
         pdf.ln(6)
 
     for story in newsletter.stories:
@@ -105,20 +105,20 @@ def render_pdf(newsletter: Newsletter) -> bytes:
             pdf.set_text_color(20, 60, 140)
         else:
             pdf.set_text_color(30, 30, 30)
-        pdf.multi_cell(0, 6.5, story.title, link=story.link or None, new_x="LMARGIN", new_y="NEXT")
+        pdf.multi_cell(0, 6.5, story.title, link=story.link or None, align="L", new_x="LMARGIN", new_y="NEXT")
         if story.source:
             pdf.set_font("DejaVu", "", 9)
             pdf.set_text_color(110, 110, 110)
-            pdf.multi_cell(0, 5, story.source, new_x="LMARGIN", new_y="NEXT")
+            pdf.multi_cell(0, 5, story.source, align="L", new_x="LMARGIN", new_y="NEXT")
         if story.summary:
             pdf.set_font("DejaVu", "", 11)
             pdf.set_text_color(30, 30, 30)
-            pdf.multi_cell(0, 6, story.summary, new_x="LMARGIN", new_y="NEXT")
+            pdf.multi_cell(0, 6, story.summary, align="L", new_x="LMARGIN", new_y="NEXT")
         pdf.ln(5)
 
     pdf.set_font("DejaVu", "", 8)
     pdf.set_text_color(140, 140, 140)
-    pdf.multi_cell(0, 5, "Written by Centi from Google News headlines only.", new_x="LMARGIN", new_y="NEXT")
+    pdf.multi_cell(0, 5, "Written by Centi from Google News headlines only.", align="L", new_x="LMARGIN", new_y="NEXT")
     return bytes(pdf.output())
 
 
