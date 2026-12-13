@@ -37,6 +37,22 @@ def exporter():
     return spans
 
 
+def test_a_long_conversation_keeps_its_input(exporter):
+    from opentelemetry import trace
+
+    exporter.clear()
+    tracer = trace.get_tracer("openinference.instrumentation.agno")
+    attributes = {"input.value": '{"messages": [{"role": "user", "content": "summarize my inbox"}]}'}
+    attributes.update({f"llm.input_messages.{index}.message.content": "earlier turn" for index in range(300)})
+    with tracer.start_as_current_span("OpenRouter.ainvoke", attributes=attributes):
+        pass
+    app.tracing.flush_tracing()
+
+    span = next(span for span in exporter.get_finished_spans() if span.name == "OpenRouter.ainvoke")
+    assert "summarize my inbox" in span.attributes["input.value"]
+    assert span.dropped_attributes == 0
+
+
 def test_a_newsletter_is_one_named_trace_with_masked_data(exporter, monkeypatch):
     items = [{"title": "Labs ship models", "source": "Example", "link": "https://example.com/a?mail=ana@example.com"}]
     monkeypatch.setattr(app.newsletter, "headlines", lambda theme, limit: items)

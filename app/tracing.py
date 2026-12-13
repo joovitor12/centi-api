@@ -53,8 +53,14 @@ def setup_tracing(**client_options: Any) -> bool:
     if not (getenv("LANGFUSE_PUBLIC_KEY") and getenv("LANGFUSE_SECRET_KEY")):
         return False
 
+    import os
+
     from langfuse import Langfuse
     from openinference.instrumentation.agno import AgnoInstrumentor
+
+    # OpenInference writes one attribute per message and per tool schema. Past OpenTelemetry's default of 128,
+    # each new attribute evicts the oldest, which are the model input and the user's messages.
+    os.environ.setdefault("OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT", "4096")
 
     environment = getenv("LANGFUSE_TRACING_ENVIRONMENT") or ("production" if getenv("RENDER") else "development")
     Langfuse(
