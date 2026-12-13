@@ -8,6 +8,8 @@ from agno.os.interfaces.slack import executor as slack_executor
 from agno.os.interfaces.slack import helpers as slack_helpers
 from agno.run.authorization import authorization_scope
 
+from app.tracing import chat_turn
+
 _original_extract = slack_helpers.extract_event_context
 
 
@@ -36,7 +38,7 @@ async def run_event(event_context: Any, client: Any, ctx: Any) -> None:
             if event_context.authority is not None
             else contextlib.nullcontext()
         )
-        with scope:
+        with scope, chat_turn():
             # Slack only streams a top-level message in channels that are one session.
             # A normal DM returns invalid_thread_ts, so that reply is a channel post.
             stream = (

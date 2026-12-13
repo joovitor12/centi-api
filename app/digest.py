@@ -6,6 +6,7 @@ from app.clock import at_clock, heading_date, next_midnight
 from app.delivery import Due, Message
 from app.llm import complete
 from app.newsletter import compose_newsletter
+from app.tracing import observation
 from db.nudges import list_themes
 from tools.digest import digest_at
 from tools.google_account import gmail_connected, inbox_mail
@@ -32,7 +33,7 @@ def _mail_summary(messages: list[dict[str, str]]) -> str:
         f"{packed}"
     )
     try:
-        summary = complete(prompt)
+        summary = complete(prompt, max_tokens=1500)
     except Exception as error:
         log_error(f"Inbox summary failed: {error}")
         summary = ""
@@ -42,8 +43,19 @@ def _mail_summary(messages: list[dict[str, str]]) -> str:
 
 
 def compose_inbox_summary(now: datetime) -> Message:
-    messages = inbox_mail(MAIL_QUERY)
-    return Message(f"*Inbox, {heading_date(now.date())}*\n{_mail_summary(messages)}")
+    with observation(
+        "summarize-inbox",
+        as_type="chain",
+        input={"query": MAIL_QUERY},
+        metadata={"nudge": "inbox-summary"},
+        tags=["nudge"],
+    ) as trace:
+        with observation("fetch-inbox-mail", as_type="retriever", input={"query": MAIL_QUERY}) as step:
+            messages = inbox_mail(MAIL_QUERY)
+            step.update(output=messages)
+        summary = _mail_summary(messages)
+        trace.update(output=summary)
+    return Message(f"*Inbox, {heading_date(now.date())}*\n{summary}")
 
 
 def newsletter_nudges(now: datetime) -> list[Due]:

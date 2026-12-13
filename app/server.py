@@ -4,9 +4,11 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+from app.tracing import setup_tracing
 from tools.google_account import seed_from_env
 
 seed_from_env()
+setup_tracing()
 
 from agno.os import AgentOS
 from agno.os.interfaces.slack import Slack

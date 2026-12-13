@@ -13,6 +13,7 @@ from app.clock import day_label, heading_date
 from app.delivery import Attachment, Message
 from app.headlines import headlines
 from app.llm import complete
+from app.tracing import observation
 
 from agno.utils.log import log_error
 
@@ -129,9 +130,26 @@ def _file_name(theme: str, day: date) -> str:
 
 def compose_newsletter(theme: str, day: date) -> Optional[Message]:
     """None when the Theme has no headlines today: an empty Newsletter is not sent."""
-    items = headlines(theme, limit=MAX_HEADLINES)
-    if not items:
-        return None
+    with observation(
+        "write-newsletter",
+        as_type="chain",
+        input={"theme": theme, "day": day.isoformat()},
+        metadata={"nudge": "newsletter", "theme": theme},
+        tags=["nudge"],
+    ) as trace:
+        with observation("fetch-headlines", as_type="retriever", input={"theme": theme, "limit": MAX_HEADLINES}) as step:
+            items = headlines(theme, limit=MAX_HEADLINES)
+            step.update(output=items)
+        if not items:
+            trace.update(output={"skipped": "no headlines today"})
+            return None
+        newsletter = write_newsletter(theme, day, items)
+        trace.update(
+            output={
+                "overview": newsletter.overview,
+                "stories": [{"title": story.title, "summary": story.summary} for story in newsletter.stories],
+            }
+        )
     caption = f"{theme} · {day_label(day)}"
-    data = render_pdf(write_newsletter(theme, day, items))
+    data = render_pdf(newsletter)
     return Message(text=caption, attachment=Attachment(name=_file_name(theme, day), title=caption, data=data))

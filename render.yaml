@@ -28,3 +28,9 @@ services:
         sync: false
       - key: GMAIL_TOKEN_JSON
         sync: false
+      - key: LANGFUSE_PUBLIC_KEY
+        sync: false
+      - key: LANGFUSE_SECRET_KEY
+        sync: false
+      - key: LANGFUSE_BASE_URL
+        sync: false

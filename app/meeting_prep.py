@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from app.delivery import Due, Message
+from app.tracing import observation
 from tools.google_account import calendar_events, event_time
 from tools.memory import search_facts
 
@@ -102,18 +103,35 @@ def _facts(event: dict[str, Any]) -> list[str]:
     query = memory_query(event)
     if not query:
         return []
-    try:
-        return search_facts(query)
-    except Exception as error:
-        log_error(f"Meeting prep memory lookup failed: {error}")
-        return []
+    with observation("recall-meeting-facts", as_type="retriever", input={"query": query}) as step:
+        try:
+            facts = search_facts(query)
+        except Exception as error:
+            log_error(f"Meeting prep memory lookup failed: {error}")
+            facts = []
+        step.update(output=facts)
+    return facts
+
+
+def _write_prep(event: dict[str, Any]) -> Message:
+    start = event_time(event)
+    with observation(
+        "prepare-meeting",
+        as_type="chain",
+        input={"title": event.get("summary") or "(no title)", "start": start.isoformat() if start else None, "with": _people(event)},
+        metadata={"nudge": "meeting-prep"},
+        tags=["nudge"],
+    ) as trace:
+        text = compose_prep(event, _facts(event))
+        trace.update(output=text)
+    return Message(text)
 
 
 def prep_nudges(now: datetime) -> list[Due]:
     return [
         Due(
             key=f"prep:{event_key(event)}",
-            compose=lambda event=event: Message(compose_prep(event, _facts(event))),
+            compose=lambda event=event: _write_prep(event),
             expires_at=event_time(event),
         )
         for event in _events_soon(now)

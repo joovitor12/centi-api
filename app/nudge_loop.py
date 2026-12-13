@@ -9,6 +9,7 @@ from app.digest import inbox_nudges, newsletter_nudges
 from app.meeting_prep import prep_nudges
 from app.note_chase import chase_nudges
 from app.slack_dm import SlackDm
+from app.tracing import flush_tracing
 from db.nudges import due_reminders, mark_sent
 
 from agno.utils.log import log_error
@@ -54,3 +55,4 @@ async def nudge_lifespan(app):
             await task
         except asyncio.CancelledError:
             pass
+        flush_tracing()
