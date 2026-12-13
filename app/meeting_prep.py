@@ -1,26 +1,17 @@
-import json
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
-from app.slack_dm import post_dm
-from db.nudges import ZONE, mark_prep_sent, prep_already_sent
-from tools.calendar import open_calendar
+from app.delivery import Due, Message
+from tools.google_account import calendar_events, event_time
 from tools.memory import search_facts
 
 from agno.utils.log import log_error
 
 LEAD = timedelta(minutes=15)
+REFRESH = timedelta(minutes=5)
 SKIP_TYPES = {"outOfOffice", "focusTime", "workingLocation", "birthday"}
 
-
-def _start(event: dict[str, Any]) -> Optional[datetime]:
-    raw = (event.get("start") or {}).get("dateTime")
-    if not raw:
-        return None
-    parsed = datetime.fromisoformat(raw)
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=ZONE)
-    return parsed.astimezone(ZONE)
+_window: Optional[tuple[datetime, datetime, list[dict[str, Any]]]] = None
 
 
 def _declined(event: dict[str, Any]) -> bool:
@@ -40,7 +31,7 @@ def is_due(event: dict[str, Any], now: datetime) -> bool:
         return False
     if event.get("eventType") in SKIP_TYPES:
         return False
-    start = _start(event)
+    start = event_time(event)
     if start is None:
         return False
     return now < start <= now + LEAD
@@ -73,7 +64,7 @@ def memory_query(event: dict[str, Any]) -> str:
 
 
 def compose_prep(event: dict[str, Any], memories: list[str]) -> str:
-    start = _start(event)
+    start = event_time(event)
     clock = start.strftime("%H:%M") if start else ""
     title = event.get("summary") or "(no title)"
     lines = [f"Coming up at {clock} — {title}"]
@@ -95,14 +86,16 @@ def compose_prep(event: dict[str, Any], memories: list[str]) -> str:
 
 
 def _events_soon(now: datetime) -> list[dict[str, Any]]:
-    calendar = open_calendar()
-    end = now + LEAD
-    raw = calendar.list_events(limit=10, start_date=now.isoformat(), end_date=end.isoformat())
-    payload = json.loads(raw)
-    if payload.get("error"):
-        raise RuntimeError(payload["error"])
-    events = payload.get("events") or []
-    return [event for event in events if isinstance(event, dict)]
+    """Events starting soon. The calendar is read for a window a little past LEAD and reused for REFRESH,
+    so a new or moved event can take up to REFRESH to be noticed."""
+    global _window
+    if _window is not None:
+        fetched_at, until, events = _window
+        if fetched_at <= now < fetched_at + REFRESH and now + LEAD <= until:
+            return events
+    until = now + LEAD + REFRESH
+    _window = (now, until, calendar_events(now, until, limit=25))
+    return _window[2]
 
 
 def _facts(event: dict[str, Any]) -> list[str]:
@@ -116,21 +109,13 @@ def _facts(event: dict[str, Any]) -> list[str]:
         return []
 
 
-def deliver_preps(now: datetime) -> None:
-    try:
-        events = _events_soon(now)
-    except Exception as error:
-        log_error(f"Meeting prep calendar lookup failed: {error}")
-        return
-    for event in events:
-        if not is_due(event, now):
-            continue
-        key = event_key(event)
-        if prep_already_sent(key):
-            continue
-        try:
-            post_dm(compose_prep(event, _facts(event)))
-        except Exception as error:
-            log_error(f"Failed to send meeting prep {key}: {error}")
-            continue
-        mark_prep_sent(key)
+def prep_nudges(now: datetime) -> list[Due]:
+    return [
+        Due(
+            key=f"prep:{event_key(event)}",
+            compose=lambda event=event: Message(compose_prep(event, _facts(event))),
+            expires_at=event_time(event),
+        )
+        for event in _events_soon(now)
+        if is_due(event, now)
+    ]

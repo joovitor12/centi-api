@@ -4,6 +4,7 @@ from typing import Any, Optional
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
+from app.delivery import Message
 from db.nudges import get_setting, set_setting
 
 from agno.utils.log import log_info
@@ -41,15 +42,31 @@ def resolve_dm_channel(client: Optional[WebClient] = None) -> str:
     return channel_id
 
 
-def post_dm(text: str) -> None:
-    client = _client()
-    channel = resolve_dm_channel(client)
-    try:
-        client.chat_postMessage(channel=channel, text=text)
-    except SlackApiError as error:
-        if error.response.get("error") != "channel_not_found":
-            raise
-        set_setting("slack_channel", "")
+class SlackDm:
+    """Sends Nudges to the Centi direct message. Attachments need the files:write scope."""
+
+    def send(self, message: Message) -> None:
+        client = _client()
         channel = resolve_dm_channel(client)
-        client.chat_postMessage(channel=channel, text=text)
-    log_info(f"Posted a Centi Slack message to {channel}")
+        try:
+            self._post(client, channel, message)
+        except SlackApiError as error:
+            if error.response.get("error") != "channel_not_found":
+                raise
+            set_setting("slack_channel", "")
+            channel = resolve_dm_channel(client)
+            self._post(client, channel, message)
+        log_info(f"Posted a Centi Slack message to {channel}")
+
+    def _post(self, client: WebClient, channel: str, message: Message) -> None:
+        file = message.attachment
+        if file is None:
+            client.chat_postMessage(channel=channel, text=message.text)
+            return
+        client.files_upload_v2(
+            channel=channel,
+            file=file.data,
+            filename=file.name,
+            title=file.title,
+            initial_comment=message.text,
+        )

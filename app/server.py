@@ -4,9 +4,9 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from app.runtime import prepare_runtime
+from tools.google_account import seed_from_env
 
-prepare_runtime()
+seed_from_env()
 
 from agno.os import AgentOS
 from agno.os.interfaces.slack import Slack

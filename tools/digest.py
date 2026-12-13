@@ -1,97 +1,81 @@
 import json
-import re
-from os import getenv
 
-from db.nudges import add_interest as save_interest
-from db.nudges import get_setting
-from db.nudges import list_interests as load_interests
-from db.nudges import remove_interest as delete_interest
-from db.nudges import set_setting
+from app.clock import ZONE, daily_time, parse_clock
+from db.nudges import NoMatch, ThemeLimitReached, get_setting, set_setting
+from db.nudges import add_theme as save_theme
+from db.nudges import list_themes as load_themes
+from db.nudges import remove_theme as delete_theme
 
 from agno.tools import Toolkit
 
-MAX_INTERESTS = 8
-_CLOCK = re.compile(r"^(\d{1,2}):(\d{2})$")
-
 INSTRUCTIONS = (
-    "The daily digest is a newsletter of subjects the user likes, plus a summary of new inbox mail. "
-    "When the user names a subject for that newsletter, call add_interest once per subject. "
-    "When they want a subject removed, call list_interests if needed and then remove_interest. "
-    "When they set the time the digest should arrive, call set_digest_time. "
+    "Every day at digest time Centi sends one newsletter PDF per theme the user follows, "
+    "plus a short summary of new inbox mail as a chat message. "
+    "When the user names a theme they want a newsletter about, call add_theme once per theme. "
+    "When they want a theme removed, call list_themes if needed and then remove_theme. "
+    "When they set the time the newsletters and inbox summary should arrive, call set_digest_time. "
     "That time is separate from the morning briefing. "
-    "Do not create a reminder, note, or calendar event for a newsletter subject or for the digest time. "
-    "The digest is sent once a day at digest time. Promotions and social mail are left out of the summary."
+    "Do not create a reminder, note, or calendar event for a theme or for the digest time. "
+    "A theme with no news that day gets no newsletter. Promotions and social mail are left out of the inbox summary."
 )
 
 
-def _clock(value: str) -> str:
-    text = value.strip()
-    if not _CLOCK.fullmatch(text):
-        return ""
-    hour, minute = (int(part) for part in text.split(":"))
-    if hour > 23 or minute > 59:
-        return ""
-    return f"{hour:02d}:{minute:02d}"
-
-
 def digest_at() -> str:
-    stored = _clock(get_setting("digest_at") or "")
-    if stored:
-        return stored
-    configured = _clock(getenv("CENTI_DIGEST_AT", "08:00"))
-    return configured or "08:00"
+    return daily_time(get_setting("digest_at"), "CENTI_DIGEST_AT")
 
 
 class DigestTools(Toolkit):
     def __init__(self) -> None:
         super().__init__(name="digest", instructions=INSTRUCTIONS, add_instructions=True, tools=[])
-        self.register(self.add_interest)
-        self.register(self.list_interests)
-        self.register(self.remove_interest)
+        self.register(self.add_theme)
+        self.register(self.list_themes)
+        self.register(self.remove_theme)
         self.register(self.set_digest_time)
 
-    def add_interest(self, topic: str) -> str:
-        """Save a subject for the morning newsletter.
+    def add_theme(self, theme: str) -> str:
+        """Follow a theme: Centi sends a newsletter PDF about it every day at digest time.
 
         Args:
-            topic (str): The subject the user wants to read about, such as artificial intelligence.
+            theme (str): The theme the user wants to read about, such as artificial intelligence.
         """
-        body = " ".join(topic.split())
+        body = " ".join(theme.split())
         if not body:
-            return json.dumps({"error": "A newsletter subject needs a name."})
+            return json.dumps({"error": "A theme needs a name."})
         if len(body) > 80:
-            return json.dumps({"error": "Keep a subject under 80 characters."})
-        current = load_interests()
-        if body.casefold() not in {item.casefold() for item in current} and len(current) >= MAX_INTERESTS:
-            return json.dumps({"error": f"The newsletter already has {MAX_INTERESTS} subjects. Remove one first."})
-        saved = save_interest(body)
-        return json.dumps({"topic": body, "saved": saved, "interests": load_interests()})
+            return json.dumps({"error": "Keep a theme under 80 characters."})
+        try:
+            saved = save_theme(body)
+        except ThemeLimitReached as error:
+            return json.dumps({"error": str(error), "themes": load_themes()})
+        return json.dumps({"theme": body, "saved": saved, "themes": load_themes()})
 
-    def list_interests(self) -> str:
-        """List the newsletter subjects and the daily digest time."""
-        return json.dumps({"interests": load_interests(), "digest_at": digest_at(), "timezone": "America/Sao_Paulo"})
+    def list_themes(self) -> str:
+        """List the themes the user follows and the daily digest time."""
+        return json.dumps({"themes": load_themes(), "digest_at": digest_at(), "timezone": ZONE.key})
 
-    def remove_interest(self, topic: str) -> str:
-        """Remove a subject from the morning newsletter.
+    def remove_theme(self, theme: str) -> str:
+        """Stop the daily newsletter for a theme.
 
         Args:
-            topic (str): The subject name, or enough of it to match one subject.
+            theme (str): The theme name, or enough of it to match one theme.
         """
-        body = " ".join(topic.split())
+        body = " ".join(theme.split())
         if not body:
-            return json.dumps({"error": "Say which subject to remove."})
-        if delete_interest(body):
-            return json.dumps({"removed": body, "interests": load_interests()})
-        return json.dumps({"error": f"No newsletter subject matches {body}.", "interests": load_interests()})
+            return json.dumps({"error": "Say which theme to remove."})
+        try:
+            removed = delete_theme(body)
+        except NoMatch:
+            return json.dumps({"error": f"No single theme matches {body}.", "themes": load_themes()})
+        return json.dumps({"removed": removed, "themes": load_themes()})
 
     def set_digest_time(self, time: str) -> str:
-        """Change the daily newsletter and inbox summary time.
+        """Change the daily time for the newsletters and the inbox summary.
 
         Args:
             time (str): 24-hour clock time in America/Sao_Paulo, such as 07:30.
         """
-        normalized = _clock(time)
+        normalized = parse_clock(time)
         if not normalized:
             return json.dumps({"error": "Use 24-hour HH:MM, such as 07:30."})
         set_setting("digest_at", normalized)
-        return json.dumps({"digest_at": normalized, "timezone": "America/Sao_Paulo"})
+        return json.dumps({"digest_at": normalized, "timezone": ZONE.key})

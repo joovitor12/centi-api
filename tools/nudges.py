@@ -2,16 +2,16 @@ import json
 import re
 import unicodedata
 from datetime import date, datetime, timedelta
-from os import getenv
 from secrets import token_hex
 from typing import Optional
 
+from app.clock import ZONE, at_clock, daily_time, parse_clock
 from db.nudges import (
-    ZONE,
+    NoMatch,
     add_note,
     add_reminder,
     cancel_reminder as cancel_stored,
-    complete_note,
+    finish_note as finish_stored,
     get_setting,
     open_notes,
     pending_reminders,
@@ -37,7 +37,6 @@ INSTRUCTIONS = (
     "Do not create a calendar event for a loose note, and do not store that task only in long-term memory."
 )
 
-_CLOCK = re.compile(r"^(\d{1,2}):(\d{2})$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _WEEKDAYS = {
     "monday": 0,
@@ -93,12 +92,9 @@ def parse_when(value: str, now: Optional[datetime] = None) -> datetime:
     moment = now or datetime.now(ZONE)
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=ZONE)
-    clock = _CLOCK.fullmatch(text)
+    clock = parse_clock(text)
     if clock:
-        hour, minute = int(clock.group(1)), int(clock.group(2))
-        if hour > 23 or minute > 59:
-            raise ValueError("Use a 24-hour time, such as 18:00.")
-        due = moment.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        due = at_clock(moment, clock)
         if due <= moment:
             due += timedelta(days=1)
         return due
@@ -112,13 +108,7 @@ def parse_when(value: str, now: Optional[datetime] = None) -> datetime:
 
 
 def briefing_at() -> str:
-    stored = get_setting("briefing_at")
-    if stored and _CLOCK.fullmatch(stored):
-        return stored
-    configured = getenv("CENTI_BRIEFING_AT", "08:00").strip()
-    if _CLOCK.fullmatch(configured):
-        return configured
-    return "08:00"
+    return daily_time(get_setting("briefing_at"), "CENTI_BRIEFING_AT")
 
 
 class NudgeTools(Toolkit):
@@ -151,7 +141,7 @@ class NudgeTools(Toolkit):
         reminder_id = token_hex(4)
         add_reminder(reminder_id, text, due)
         return json.dumps(
-            {"id": reminder_id, "due_at": due.isoformat(timespec="seconds"), "message": text, "timezone": "America/Sao_Paulo"}
+            {"id": reminder_id, "due_at": due.isoformat(timespec="seconds"), "message": text, "timezone": ZONE.key}
         )
 
     def list_reminders(self) -> str:
@@ -184,15 +174,11 @@ class NudgeTools(Toolkit):
         Args:
             time (str): 24-hour clock time in America/Sao_Paulo, such as 08:00.
         """
-        text = time.strip()
-        if not _CLOCK.fullmatch(text):
+        normalized = parse_clock(time)
+        if not normalized:
             return json.dumps({"error": "Use 24-hour HH:MM, such as 08:00."})
-        hour, minute = (int(part) for part in text.split(":"))
-        if hour > 23 or minute > 59:
-            return json.dumps({"error": "Use 24-hour HH:MM, such as 08:00."})
-        normalized = f"{hour:02d}:{minute:02d}"
         set_setting("briefing_at", normalized)
-        return json.dumps({"briefing_at": normalized, "timezone": "America/Sao_Paulo"})
+        return json.dumps({"briefing_at": normalized, "timezone": ZONE.key})
 
     def note(self, text: str, due: str = "") -> str:
         """Save a loose note. It stays open until the user finishes it. A due day makes Centi chase it in Slack from that day on.
@@ -228,17 +214,10 @@ class NudgeTools(Toolkit):
         key = note_id.strip()
         if not key:
             return json.dumps({"error": "Say which note is done."})
-        if complete_note(key):
-            return json.dumps({"finished": key})
-        matches = [row for row in open_notes() if key.lower() in row["text"].lower()]
-        if len(matches) == 1:
-            complete_note(matches[0]["id"])
-            return json.dumps({"finished": matches[0]["id"], "text": matches[0]["text"]})
-        if len(matches) > 1:
-            return json.dumps(
-                {
-                    "error": "More than one open note matches. Finish one by id.",
-                    "notes": [{"id": row["id"], "text": row["text"]} for row in matches],
-                }
-            )
-        return json.dumps({"error": f"No open note matches {key}."})
+        try:
+            note = finish_stored(key)
+        except NoMatch as error:
+            if error.candidates:
+                return json.dumps({"error": "More than one open note matches. Finish one by id.", "notes": error.candidates})
+            return json.dumps({"error": f"No open note matches {key}."})
+        return json.dumps({"finished": note["id"], "text": note["text"]})

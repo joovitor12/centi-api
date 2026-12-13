@@ -1,10 +1,12 @@
 import json
+import threading
 from os import getenv
 from pathlib import Path
-from typing import Any, Dict, Union
+from typing import Any, Dict, Optional, Union
 
 from mem0.client.main import MemoryClient
 
+from app.llm import OPENROUTER_BASE_URL
 from db.session import data_dir
 
 from agno.run import RunContext
@@ -21,7 +23,10 @@ MEMORY_INSTRUCTIONS = (
 
 
 def local_mem0_config(data_dir: Path) -> Dict[str, Any]:
-    """Local Mem0 store. Fact extraction and embeddings go through OpenRouter."""
+    """Local Mem0 store. Fact extraction and embeddings go through OpenRouter.
+
+    Mem0's LLM takes no key here: it switches to OpenRouter on its own when OPENROUTER_API_KEY is set.
+    """
     return {
         "history_db_path": str(data_dir / "mem0_history.db"),
         "llm": {
@@ -36,7 +41,7 @@ def local_mem0_config(data_dir: Path) -> Dict[str, Any]:
             "config": {
                 "model": "openai/text-embedding-3-small",
                 "api_key": getenv("OPENROUTER_API_KEY"),
-                "openai_base_url": "https://openrouter.ai/api/v1",
+                "openai_base_url": OPENROUTER_BASE_URL,
             },
         },
         "vector_store": {
@@ -130,21 +135,30 @@ class CentiMem0Tools(Mem0Tools):
             return f"Error deleting all memories: {error}"
 
 
+_tool: Optional[CentiMem0Tools] = None
+_tool_lock = threading.Lock()
+
+
 def build_memory() -> CentiMem0Tools:
-    api_key = getenv("MEM0_API_KEY")
-    return CentiMem0Tools(
-        api_key=api_key,
-        config=None if api_key else local_mem0_config(data_dir()),
-        user_id=getenv("MEM0_USER_ID", "centi"),
-    )
+    """The one Memory tool. The local store on disk allows a single client, so the agent and Centi's own jobs share it."""
+    global _tool
+    with _tool_lock:
+        if _tool is None:
+            api_key = getenv("MEM0_API_KEY")
+            _tool = CentiMem0Tools(
+                api_key=api_key,
+                config=None if api_key else local_mem0_config(data_dir()),
+                user_id=getenv("MEM0_USER_ID", "centi"),
+            )
+        return _tool
 
 
 def search_facts(query: str, limit: int = 3) -> list[str]:
-    """Facts already stored about a meeting, using the memory client the agent owns."""
+    """Facts already stored about a meeting."""
     text = " ".join(query.split())
     if not text:
         return []
-    tool = _existing_memory_tool()
+    tool = build_memory()
     user_id = tool.user_id or getenv("MEM0_USER_ID", "centi")
     results = tool.client.search(query=text, filters={"user_id": user_id}, top_k=limit, threshold=0.3)
     facts: list[str] = []
@@ -157,15 +171,6 @@ def search_facts(query: str, limit: int = 3) -> list[str]:
         if len(facts) == limit:
             break
     return facts
-
-
-def _existing_memory_tool() -> CentiMem0Tools:
-    from agents.centi import centi
-
-    for tool in centi.tools:
-        if isinstance(tool, CentiMem0Tools):
-            return tool
-    raise RuntimeError("Centi has no memory tool")
 
 
 def _memory_list(results: Any, source: str) -> list:

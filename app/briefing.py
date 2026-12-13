@@ -1,28 +1,26 @@
-import json
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from db.nudges import ZONE, open_notes, pending_reminders
-from tools.calendar import open_calendar
+from app.clock import ZONE, at_clock, day_label, next_midnight
+from app.delivery import Due, Message
+from db.nudges import mark_chased, open_notes, pending_reminders
+from tools.google_account import GoogleError, calendar_events, event_time
+from tools.nudges import briefing_at
 
 from agno.utils.log import log_error
 
 
-def _clock(value: str) -> str:
-    parsed = datetime.fromisoformat(value).astimezone(ZONE)
-    return parsed.strftime("%H:%M")
+def briefing_key(day: date) -> str:
+    return f"briefing:{day.isoformat()}"
 
 
 def _event_line(event: dict[str, Any]) -> str:
     if event.get("status") == "cancelled":
         return ""
     title = event.get("summary") or "(no title)"
-    start = event.get("start") or {}
-    end = event.get("end") or {}
-    if start.get("dateTime"):
-        span = _clock(start["dateTime"])
-        if end.get("dateTime"):
-            span = f"{span}–{_clock(end['dateTime'])}"
+    start, end = event_time(event, "start"), event_time(event, "end")
+    if start:
+        span = f"{start:%H:%M}–{end:%H:%M}" if end else f"{start:%H:%M}"
     else:
         span = "All day"
     location = event.get("location")
@@ -36,16 +34,11 @@ def _calendar_lines(now: datetime) -> list[str]:
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     end = start + timedelta(days=1)
     try:
-        calendar = open_calendar()
-        raw = calendar.list_events(limit=20, start_date=start.isoformat(), end_date=end.isoformat())
-        payload = json.loads(raw)
-    except Exception as error:
-        log_error(f"Briefing calendar lookup failed: {error}")
+        events = calendar_events(start, end)
+    except GoogleError as error:
+        log_error(f"Briefing: {error}")
         return ["• Could not read the calendar."]
-    if payload.get("error"):
-        log_error(f"Briefing calendar lookup failed: {payload['error']}")
-        return ["• Could not read the calendar."]
-    lines = [line for line in (_event_line(event) for event in payload.get("events") or []) if line]
+    lines = [line for line in (_event_line(event) for event in events) if line]
     return lines or ["• Nothing scheduled."]
 
 
@@ -59,32 +52,64 @@ def _reminder_lines(now: datetime) -> list[str]:
     return lines or ["• None waiting."]
 
 
-def _due_label(due_on: str, today: date) -> str:
-    due = date.fromisoformat(due_on)
-    when = f"{due.day} {due.strftime('%b')}"
-    if due == today:
-        return " (due today)"
+def note_line(row: dict[str, Any], today: date) -> str:
+    """A Note as a bullet: overdue Notes say since when, future ones say when."""
+    if not row.get("due_on"):
+        return f"• {row['text']}"
+    due = date.fromisoformat(row["due_on"])
     if due < today:
-        return f" (due {when}, still open)"
-    return f" (due {when})"
+        return f"• {row['text']} (since {day_label(due)})"
+    if due > today:
+        return f"• {row['text']} (due {day_label(due)})"
+    return f"• {row['text']}"
 
 
-def _note_lines(now: datetime) -> list[str]:
-    rows = open_notes()
+def due_notes(rows: list[dict[str, Any]], today: date) -> list[dict[str, Any]]:
+    return [row for row in rows if row.get("due_on") and date.fromisoformat(row["due_on"]) <= today]
+
+
+def _open_lines(rows: list[dict[str, Any]], today: date, any_due: bool) -> list[str]:
     if not rows:
-        return ["• Nothing open."]
-    today = now.date()
+        return ["• Nothing else open."] if any_due else ["• Nothing open."]
     shown = rows[:20]
-    lines = [f"• {row['text']}{_due_label(row['due_on'], today) if row.get('due_on') else ''}" for row in shown]
+    lines = [note_line(row, today) for row in shown]
     extra = len(rows) - len(shown)
     if extra:
         lines.append(f"• …and {extra} more.")
     return lines
 
 
-def compose_briefing(now: datetime) -> str:
-    day = now.strftime("%A, %d %b")
-    calendar = "\n".join(_calendar_lines(now))
-    reminders = "\n".join(_reminder_lines(now))
-    notes = "\n".join(_note_lines(now))
-    return f"Today, {day}\n\n*Calendar*\n{calendar}\n\n*Reminders*\n{reminders}\n\n*Open*\n{notes}"
+def compose_briefing(now: datetime, notes: list[dict[str, Any]]) -> str:
+    today = now.date()
+    due = due_notes(notes, today)
+    due_ids = {row["id"] for row in due}
+    rest = [row for row in notes if row["id"] not in due_ids]
+    sections = [
+        f"Today, {now.strftime('%A')}, {day_label(today)}",
+        "*Calendar*\n" + "\n".join(_calendar_lines(now)),
+        "*Reminders*\n" + "\n".join(_reminder_lines(now)),
+    ]
+    if due:
+        sections.append("*Due*\n" + "\n".join(note_line(row, today) for row in due))
+    sections.append("*Open*\n" + "\n".join(_open_lines(rest, today, bool(due))))
+    return "\n\n".join(sections)
+
+
+def briefing_nudges(now: datetime) -> list[Due]:
+    if now < at_clock(now, briefing_at()):
+        return []
+    today = now.date()
+    notes = open_notes()
+
+    def chased() -> None:
+        for row in due_notes(notes, today):
+            mark_chased(row["id"], today)
+
+    return [
+        Due(
+            key=briefing_key(today),
+            compose=lambda: Message(compose_briefing(now, notes)),
+            expires_at=next_midnight(now),
+            on_sent=chased,
+        )
+    ]

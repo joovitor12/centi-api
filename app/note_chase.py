@@ -1,35 +1,34 @@
 from datetime import date, datetime
 
-from app.slack_dm import post_dm
+from app.briefing import briefing_key, note_line
+from app.clock import next_midnight
+from app.delivery import Due, Message, delivered
 from db.nudges import mark_chased, notes_to_chase
-from tools.nudges import briefing_at
-
-from agno.utils.log import log_error
 
 
 def compose_chase(rows: list[dict], today: date) -> str:
-    lines = ["Due:"]
-    for row in rows:
-        due = date.fromisoformat(row["due_on"])
-        if due == today:
-            lines.append(f"• {row['text']}")
-        else:
-            lines.append(f"• {row['text']} (since {due.day} {due.strftime('%b')})")
-    return "\n".join(lines)
+    return "\n".join(["Due:", *(note_line(row, today) for row in rows)])
 
 
-def deliver_chases(now: datetime) -> None:
-    hour, minute = (int(part) for part in briefing_at().split(":"))
-    scheduled = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if now < scheduled:
-        return
-    due = notes_to_chase(now.date())
-    if not due:
-        return
-    try:
-        post_dm(compose_chase(due, now.date()))
-    except Exception as error:
-        log_error(f"Failed to send note chase: {error}")
-        return
-    for row in due:
-        mark_chased(row["id"], now.date())
+def chase_nudges(now: datetime) -> list[Due]:
+    """Notes due today that today's Briefing did not list. Before the Briefing is sent, it covers them."""
+    today = now.date()
+    if not delivered(briefing_key(today)):
+        return []
+    rows = notes_to_chase(today)
+    if not rows:
+        return []
+
+    def chased() -> None:
+        for row in rows:
+            mark_chased(row["id"], today)
+
+    ids = ",".join(sorted(row["id"] for row in rows))
+    return [
+        Due(
+            key=f"chase:{today.isoformat()}:{ids}",
+            compose=lambda: Message(compose_chase(rows, today)),
+            expires_at=next_midnight(now),
+            on_sent=chased,
+        )
+    ]

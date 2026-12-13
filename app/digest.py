@@ -1,73 +1,22 @@
-from datetime import datetime, timedelta
-from os import getenv
-from typing import Optional
+"""What goes out at digest time: one Newsletter per Theme and the Inbox summary."""
 
-from app.headlines import headline_lines, headlines
-from app.mail import gmail_connected, recent_mail
-from app.slack_dm import post_dm
-from db.nudges import get_setting, list_interests, set_setting
+from datetime import date, datetime
+
+from app.clock import at_clock, heading_date, next_midnight
+from app.delivery import Due, Message
+from app.llm import complete
+from app.newsletter import compose_newsletter
+from db.nudges import list_themes
 from tools.digest import digest_at
+from tools.google_account import gmail_connected, inbox_mail
 
 from agno.utils.log import log_error
 
-WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
-MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+MAIL_QUERY = "newer_than:1d in:inbox -category:promotions -category:social"
 
 
-def _model_name() -> str:
-    model = getenv("CENTI_MODEL", "openrouter:gpt-5.5")
-    if model.startswith("openrouter:"):
-        return model.split(":", 1)[1]
-    return model
-
-
-def _complete(prompt: str) -> str:
-    from openai import OpenAI
-
-    client = OpenAI(api_key=getenv("OPENROUTER_API_KEY"), base_url="https://openrouter.ai/api/v1")
-    response = client.chat.completions.create(
-        model=_model_name(),
-        messages=[{"role": "user", "content": prompt}],
-        max_tokens=700,
-    )
-    return (response.choices[0].message.content or "").strip()
-
-
-def _blurb(topic: str, items: list[dict[str, str]]) -> str:
-    if not items:
-        return "Nothing new today."
-    packed = "\n".join(f"- {item['title']}" for item in items)
-    prompt = (
-        "Write two short sentences in English about this subject, using only these headlines. "
-        "Do not invent facts, numbers, or names that are not in them. Do not use a list.\n\n"
-        f"Subject: {topic}\n{packed}"
-    )
-    try:
-        return _complete(prompt)
-    except Exception as error:
-        log_error(f"Newsletter summary failed for {topic}: {error}")
-        return ""
-
-
-def _news(topics: list[str]) -> str:
-    blocks = []
-    for topic in topics:
-        try:
-            items = headlines(topic)
-        except Exception as error:
-            log_error(f"Headlines failed for {topic}: {error}")
-            continue
-        blurb = _blurb(topic, items)
-        lines = [f"*{topic}*"]
-        if blurb:
-            lines.append(blurb)
-        story_lines = headline_lines(items)
-        if story_lines:
-            lines.append(story_lines)
-        elif not blurb:
-            lines.append("Nothing new today.")
-        blocks.append("\n".join(lines))
-    return "\n\n".join(blocks)
+def newsletter_key(theme: str, day: date) -> str:
+    return f"newsletter:{day.isoformat()}:{theme.casefold()}"
 
 
 def _mail_summary(messages: list[dict[str, str]]) -> str:
@@ -83,7 +32,7 @@ def _mail_summary(messages: list[dict[str, str]]) -> str:
         f"{packed}"
     )
     try:
-        summary = _complete(prompt)
+        summary = complete(prompt)
     except Exception as error:
         log_error(f"Inbox summary failed: {error}")
         summary = ""
@@ -92,56 +41,32 @@ def _mail_summary(messages: list[dict[str, str]]) -> str:
     return "\n".join(f"• {item['from']}: {item['subject']}" for item in messages)
 
 
-def _mail() -> str:
-    if not gmail_connected():
-        return ""
-    messages = recent_mail()
-    if messages is None:
-        return ""
-    return "*Inbox*\n" + _mail_summary(messages)
+def compose_inbox_summary(now: datetime) -> Message:
+    messages = inbox_mail(MAIL_QUERY)
+    return Message(f"*Inbox, {heading_date(now.date())}*\n{_mail_summary(messages)}")
 
 
-def compose_digest(now: datetime) -> Optional[str]:
-    sections = []
-    news = _news(list_interests())
-    if news:
-        sections.append(news)
-    mail = _mail()
-    if mail:
-        sections.append(mail)
-    if not sections:
-        return None
-    weekday = WEEKDAYS[now.weekday()]
-    heading = f"For you, {weekday}, {now.day} {MONTHS[now.month - 1]}"
-    return heading + "\n\n" + "\n\n".join(sections)
+def newsletter_nudges(now: datetime) -> list[Due]:
+    if now < at_clock(now, digest_at()):
+        return []
+    day = now.date()
+    return [
+        Due(
+            key=newsletter_key(theme, day),
+            compose=lambda theme=theme: compose_newsletter(theme, day),
+            expires_at=next_midnight(now),
+        )
+        for theme in list_themes()
+    ]
 
 
-def deliver_digest(now: datetime) -> None:
-    hour, minute = (int(part) for part in digest_at().split(":"))
-    scheduled = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if now < scheduled:
-        return
-    today = now.date().isoformat()
-    if get_setting("last_digest_on") == today:
-        return
-    if not list_interests() and not gmail_connected():
-        return
-    retry_after = get_setting("digest_retry_after")
-    if retry_after and now.isoformat(timespec="seconds") < retry_after:
-        return
-    try:
-        text = compose_digest(now)
-    except Exception as error:
-        log_error(f"Digest failed: {error}")
-        return
-    if not text:
-        later = (now + timedelta(minutes=15)).replace(microsecond=0)
-        set_setting("digest_retry_after", later.isoformat(timespec="seconds"))
-        return
-    try:
-        post_dm(text)
-    except Exception as error:
-        log_error(f"Failed to send digest: {error}")
-        return
-    set_setting("last_digest_on", today)
-    set_setting("digest_retry_after", "")
+def inbox_nudges(now: datetime) -> list[Due]:
+    if now < at_clock(now, digest_at()) or not gmail_connected():
+        return []
+    return [
+        Due(
+            key=f"inbox:{now.date().isoformat()}",
+            compose=lambda: compose_inbox_summary(now),
+            expires_at=next_midnight(now),
+        )
+    ]

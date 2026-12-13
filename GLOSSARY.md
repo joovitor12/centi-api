@@ -1,0 +1,63 @@
+# Centi
+
+Centi is a personal assistant that lives in a Slack direct message: it keeps the user's calendar, inbox, notes and reminders, and sends them messages on its own.
+
+## Language
+
+### Nudges
+
+**Nudge**:
+A message Centi sends on its own, without being asked. Every **Reminder**, **Briefing**, **Chase**, **Meeting prep**, **Newsletter** and **Inbox summary** is a Nudge.
+_Avoid_: notification, push, proactive message
+
+**Reminder**:
+A **Nudge** the user asked for, sent at an exact date and time.
+_Avoid_: ping, alarm
+
+**Briefing**:
+The morning **Nudge**, sent at **Briefing time**: today's calendar, today's **Reminders**, the **Notes** due today and the other open **Notes**.
+_Avoid_: morning summary, daily report
+
+**Chase**:
+A **Nudge** listing **Notes** that became due after today's **Briefing** went out.
+_Avoid_: follow-up, nag
+
+**Meeting prep**:
+A **Nudge** sent shortly before a calendar event, with who is in it, how to join, and what **Memory** holds about it.
+
+**Newsletter**:
+A PDF **Nudge** about one **Theme** for one day, written only from that day's headlines.
+_Avoid_: digest
+
+**Inbox summary**:
+A **Nudge** summarizing the last day's inbox mail, leaving out promotions and social mail.
+_Avoid_: digest, mail digest
+
+**Expiry**:
+The moment after which an undelivered **Nudge** is dropped instead of sent: midnight for a daily **Nudge**, the event start for a **Meeting prep**, never for a **Reminder**.
+
+### Times
+
+**Briefing time**:
+The user's daily clock time for the **Briefing**.
+
+**Digest time**:
+The user's daily clock time for the **Newsletters** and the **Inbox summary**.
+_Avoid_: newsletter time
+
+**Home time zone**:
+The time zone every clock time is read in: America/Sao_Paulo.
+
+### What the user keeps
+
+**Note**:
+A task with no clock time that stays open until the user finishes it. It may have a due day.
+_Avoid_: todo, loose note
+
+**Theme**:
+A subject the user wants a daily **Newsletter** about.
+_Avoid_: interest, subject, topic
+
+**Memory**:
+Durable facts and preferences about the user that Centi recalls in conversation and in **Meeting preps**.
+_Avoid_: notes (for facts)

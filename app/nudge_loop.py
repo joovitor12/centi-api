@@ -2,49 +2,36 @@ import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime
 
-from app.briefing import compose_briefing
-from app.digest import deliver_digest
-from app.meeting_prep import deliver_preps
-from app.note_chase import deliver_chases
-from app.slack_dm import post_dm
-from db.nudges import ZONE, claim_due, get_setting, mark_sent, release, set_setting
-from tools.nudges import briefing_at
+from app.briefing import briefing_nudges
+from app.clock import ZONE
+from app.delivery import Due, Message, deliver
+from app.digest import inbox_nudges, newsletter_nudges
+from app.meeting_prep import prep_nudges
+from app.note_chase import chase_nudges
+from app.slack_dm import SlackDm
+from db.nudges import due_reminders, mark_sent
 
 from agno.utils.log import log_error
 
 POLL_SECONDS = 20
 
 
-def deliver_due(now: datetime) -> None:
-    for reminder in claim_due(now):
-        try:
-            post_dm(f"Reminder: {reminder['message']}")
-        except Exception as error:
-            release(reminder["id"])
-            log_error(f"Failed to send reminder {reminder['id']}: {error}")
-            continue
-        mark_sent(reminder["id"])
+def reminder_nudges(now: datetime) -> list[Due]:
+    return [
+        Due(
+            key=f"reminder:{row['id']}",
+            compose=lambda row=row: Message(f"Reminder: {row['message']}"),
+            on_sent=lambda row=row: mark_sent(row["id"]),
+        )
+        for row in due_reminders(now)
+    ]
 
 
-def deliver_briefing(now: datetime) -> None:
-    hour, minute = (int(part) for part in briefing_at().split(":"))
-    scheduled = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if now < scheduled:
-        return
-    today = now.date().isoformat()
-    if get_setting("last_briefing_on") == today:
-        return
-    post_dm(compose_briefing(now))
-    set_setting("last_briefing_on", today)
+JOBS = (reminder_nudges, briefing_nudges, chase_nudges, prep_nudges, newsletter_nudges, inbox_nudges)
 
 
 def tick() -> None:
-    now = datetime.now(ZONE)
-    deliver_due(now)
-    deliver_briefing(now)
-    deliver_chases(now)
-    deliver_preps(now)
-    deliver_digest(now)
+    deliver(JOBS, datetime.now(ZONE), SlackDm())
 
 
 async def nudge_loop() -> None:

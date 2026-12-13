@@ -1,13 +1,11 @@
-from os import getenv
-
 from dotenv import load_dotenv
 
 from agno.agent import Agent
 
+from app.llm import model_setting
 from db.session import get_db
-from tools.calendar import build_calendar
 from tools.digest import DigestTools
-from tools.gmail import build_gmail
+from tools.google_account import build_calendar, build_gmail
 from tools.memory import build_memory
 from tools.nudges import NudgeTools
 
@@ -15,7 +13,7 @@ load_dotenv()
 
 centi = Agent(
     name="Centi",
-    model=getenv("CENTI_MODEL", "openrouter:gpt-5.5"),
+    model=model_setting(),
     db=get_db(),
     add_history_to_context=True,
     num_history_runs=15,
@@ -43,10 +41,10 @@ centi = Agent(
         "Open notes are listed in the morning briefing. A note with a due day is chased in Slack on that day and each day after, until they say it is done. "
         "When they say one is done or no longer needed, finish that note. "
         "Use long-term memory for preferences and facts, not for these open tasks. "
-        "When the user names a subject they want to read about, save it for the daily newsletter. "
-        "The daily digest summarizes inbox mail from the last day through Gmail, leaving out promotions and social mail. "
-        "When the user sets a time for the newsletter or the email summary, save that digest time. It is separate from the morning briefing. "
-        "Write the newsletter and the email summary in English. "
+        "When the user names a theme they want to read about, save it as a theme: each theme gets its own daily newsletter PDF. "
+        "The inbox summary covers mail from the last day through Gmail, leaving out promotions and social mail. "
+        "When the user sets a time for the newsletters or the inbox summary, save that digest time. It is separate from the morning briefing. "
+        "Write the newsletters and the inbox summary in English. "
         "Reply in English."
     ),
     add_datetime_to_context=True,

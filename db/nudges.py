@@ -1,30 +1,66 @@
 import sqlite3
 import threading
+from contextlib import contextmanager
 from datetime import datetime
-from typing import Any, Optional
-from zoneinfo import ZoneInfo
+from pathlib import Path
+from typing import Any, Callable, Iterator, Optional
 
+from app.clock import ZONE
 from db.session import data_dir
 
-ZONE = ZoneInfo("America/Sao_Paulo")
-DEFAULT_BRIEFING_AT = "08:00"
+MAX_THEMES = 5
 
 _init_lock = threading.Lock()
-_ready = False
+_ready: set[Path] = set()
 
 
-def _connect() -> sqlite3.Connection:
-    connection = sqlite3.connect(data_dir() / "nudges.db", timeout=10)
+class NoMatch(LookupError):
+    """Nothing, or more than one thing, matches what the user named. candidates holds the ambiguous matches."""
+
+    def __init__(self, message: str, candidates: Optional[list[dict[str, Any]]] = None) -> None:
+        super().__init__(message)
+        self.candidates = candidates or []
+
+
+class ThemeLimitReached(ValueError):
+    pass
+
+
+@contextmanager
+def connect() -> Iterator[sqlite3.Connection]:
+    """A connection that commits on success, rolls back on error, and always closes."""
+    path = data_dir() / "nudges.db"
+    connection = sqlite3.connect(path, timeout=10)
     connection.row_factory = sqlite3.Row
-    _ensure(connection)
-    return connection
+    try:
+        _ensure(connection, path)
+        with connection:
+            yield connection
+    finally:
+        connection.close()
 
 
-def _ensure(connection: sqlite3.Connection) -> None:
-    global _ready
-    if _ready:
+def _one_match(rows: list[sqlite3.Row], named: str, text: Callable[[sqlite3.Row], str]) -> sqlite3.Row:
+    """An exact match ignoring case wins; otherwise the name must be part of exactly one row."""
+    folded = named.casefold()
+    exact = [row for row in rows if text(row).casefold() == folded]
+    if exact:
+        return exact[0]
+    partial = [row for row in rows if folded in text(row).casefold()]
+    if len(partial) == 1:
+        return partial[0]
+    if partial:
+        raise NoMatch(f"More than one matches {named}.", [dict(row) for row in partial])
+    raise NoMatch(f"Nothing matches {named}.")
+
+
+
+def _ensure(connection: sqlite3.Connection, path: Path) -> None:
+    if path in _ready:
         return
     with _init_lock:
+        if path in _ready:
+            return
         connection.executescript(
             """
             CREATE TABLE IF NOT EXISTS reminders (
@@ -48,13 +84,21 @@ def _ensure(connection: sqlite3.Connection) -> None:
                 due_on TEXT,
                 last_chased_on TEXT
             );
-            CREATE TABLE IF NOT EXISTS meeting_preps (
-                event_key TEXT PRIMARY KEY,
-                sent_at TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS interests (
-                topic TEXT PRIMARY KEY,
+            CREATE TABLE IF NOT EXISTS themes (
+                name TEXT PRIMARY KEY,
                 created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS deliveries (
+                key TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                text TEXT,
+                file_name TEXT,
+                file_title TEXT,
+                file_data BLOB,
+                expires_at TEXT,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                retry_at TEXT,
+                updated_at TEXT NOT NULL
             );
             """
         )
@@ -64,8 +108,42 @@ def _ensure(connection: sqlite3.Connection) -> None:
             connection.execute("ALTER TABLE notes ADD COLUMN due_on TEXT")
         if "last_chased_on" not in columns:
             connection.execute("ALTER TABLE notes ADD COLUMN last_chased_on TEXT")
+        tables = {row["name"] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "interests" in tables:
+            connection.execute("INSERT OR IGNORE INTO themes (name, created_at) SELECT topic, created_at FROM interests")
+            connection.execute("DROP TABLE interests")
+        _migrate_sent_records(connection, tables)
         connection.commit()
-        _ready = True
+        _ready.add(path)
+
+
+def _migrate_sent_records(connection: sqlite3.Connection, tables: set[str]) -> None:
+    """Carry the old per-job "already sent" records into the delivery log."""
+    stamp = _now().isoformat(timespec="seconds")
+    if "meeting_preps" in tables:
+        connection.execute(
+            "INSERT OR IGNORE INTO deliveries (key, status, updated_at) "
+            "SELECT 'prep:' || event_key, 'sent', sent_at FROM meeting_preps"
+        )
+        connection.execute("DROP TABLE meeting_preps")
+    row = connection.execute("SELECT value FROM settings WHERE key = 'last_briefing_on'").fetchone()
+    if row and row["value"]:
+        connection.execute(
+            "INSERT OR IGNORE INTO deliveries (key, status, updated_at) VALUES (?, 'sent', ?)",
+            (f"briefing:{row['value']}", stamp),
+        )
+    row = connection.execute("SELECT value FROM settings WHERE key = 'last_digest_on'").fetchone()
+    if row and row["value"]:
+        day = row["value"]
+        themes = [str(theme["name"]) for theme in connection.execute("SELECT name FROM themes")]
+        keys = [f"inbox:{day}", *(f"newsletter:{day}:{theme.casefold()}" for theme in themes)]
+        connection.executemany(
+            "INSERT OR IGNORE INTO deliveries (key, status, updated_at) VALUES (?, 'sent', ?)",
+            [(key, stamp) for key in keys],
+        )
+    connection.execute(
+        "DELETE FROM settings WHERE key IN ('last_briefing_on', 'last_digest_on', 'digest_retry_after', 'mail_error_at')"
+    )
 
 
 def _now() -> datetime:
@@ -73,7 +151,7 @@ def _now() -> datetime:
 
 
 def add_reminder(reminder_id: str, message: str, due_at: datetime) -> None:
-    with _connect() as connection:
+    with connect() as connection:
         connection.execute(
             "INSERT INTO reminders (id, message, due_at, created_at, status) VALUES (?, ?, ?, ?, 'pending')",
             (reminder_id, message, due_at.isoformat(timespec="seconds"), _now().isoformat(timespec="seconds")),
@@ -81,44 +159,33 @@ def add_reminder(reminder_id: str, message: str, due_at: datetime) -> None:
 
 
 def pending_reminders() -> list[dict[str, Any]]:
-    with _connect() as connection:
+    with connect() as connection:
         rows = connection.execute(
             "SELECT id, message, due_at FROM reminders WHERE status = 'pending' ORDER BY due_at"
         ).fetchall()
     return [dict(row) for row in rows]
 
 
-def claim_due(now: datetime) -> list[dict[str, Any]]:
+def due_reminders(now: datetime) -> list[dict[str, Any]]:
     stamp = now.isoformat(timespec="seconds")
-    with _connect() as connection:
-        connection.execute(
-            "UPDATE reminders SET status = 'sending' WHERE status = 'pending' AND due_at <= ?",
-            (stamp,),
-        )
+    with connect() as connection:
         rows = connection.execute(
-            "SELECT id, message, due_at FROM reminders WHERE status = 'sending' ORDER BY due_at"
+            "SELECT id, message, due_at FROM reminders WHERE status = 'pending' AND due_at <= ? ORDER BY due_at",
+            (stamp,),
         ).fetchall()
     return [dict(row) for row in rows]
 
 
 def mark_sent(reminder_id: str) -> None:
-    with _connect() as connection:
+    with connect() as connection:
         connection.execute(
-            "UPDATE reminders SET status = 'sent', sent_at = ? WHERE id = ?",
+            "UPDATE reminders SET status = 'sent', sent_at = ? WHERE id = ? AND status = 'pending'",
             (_now().isoformat(timespec="seconds"), reminder_id),
         )
 
 
-def release(reminder_id: str) -> None:
-    with _connect() as connection:
-        connection.execute(
-            "UPDATE reminders SET status = 'pending' WHERE id = ? AND status = 'sending'",
-            (reminder_id,),
-        )
-
-
 def cancel_reminder(reminder_id: str) -> bool:
-    with _connect() as connection:
+    with connect() as connection:
         cursor = connection.execute(
             "UPDATE reminders SET status = 'cancelled' WHERE id = ? AND status = 'pending'",
             (reminder_id,),
@@ -127,7 +194,7 @@ def cancel_reminder(reminder_id: str) -> bool:
 
 
 def add_note(note_id: str, text: str, due_on: Optional[str] = None) -> None:
-    with _connect() as connection:
+    with connect() as connection:
         connection.execute(
             "INSERT INTO notes (id, text, created_at, status, due_on) VALUES (?, ?, ?, 'open', ?)",
             (note_id, text, _now().isoformat(timespec="seconds"), due_on),
@@ -135,7 +202,7 @@ def add_note(note_id: str, text: str, due_on: Optional[str] = None) -> None:
 
 
 def open_notes() -> list[dict[str, Any]]:
-    with _connect() as connection:
+    with connect() as connection:
         rows = connection.execute(
             """
             SELECT id, text, created_at, due_on FROM notes
@@ -148,7 +215,7 @@ def open_notes() -> list[dict[str, Any]]:
 
 def notes_to_chase(today) -> list[dict[str, Any]]:
     stamp = today.isoformat()
-    with _connect() as connection:
+    with connect() as connection:
         rows = connection.execute(
             """
             SELECT id, text, due_on FROM notes
@@ -162,77 +229,65 @@ def notes_to_chase(today) -> list[dict[str, Any]]:
 
 
 def mark_chased(note_id: str, today) -> None:
-    with _connect() as connection:
+    with connect() as connection:
         connection.execute(
             "UPDATE notes SET last_chased_on = ? WHERE id = ? AND status = 'open'",
             (today.isoformat(), note_id),
         )
 
 
-def complete_note(note_id: str) -> bool:
-    with _connect() as connection:
-        cursor = connection.execute(
-            "UPDATE notes SET status = 'done', done_at = ? WHERE id = ? AND status = 'open'",
-            (_now().isoformat(timespec="seconds"), note_id),
-        )
-        return cursor.rowcount == 1
-
-
-def prep_already_sent(event_key: str) -> bool:
-    with _connect() as connection:
-        row = connection.execute("SELECT 1 FROM meeting_preps WHERE event_key = ?", (event_key,)).fetchone()
-    return row is not None
-
-
-def mark_prep_sent(event_key: str) -> None:
-    with _connect() as connection:
+def finish_note(named: str) -> dict[str, Any]:
+    """Close the open Note with this id, or the one open Note whose text matches. Raises NoMatch."""
+    with connect() as connection:
+        rows = connection.execute("SELECT id, text FROM notes WHERE status = 'open'").fetchall()
+        by_id = [row for row in rows if row["id"] == named]
+        note = by_id[0] if by_id else _one_match(rows, named, lambda row: str(row["text"]))
         connection.execute(
-            "INSERT INTO meeting_preps (event_key, sent_at) VALUES (?, ?) ON CONFLICT(event_key) DO NOTHING",
-            (event_key, _now().isoformat(timespec="seconds")),
+            "UPDATE notes SET status = 'done', done_at = ? WHERE id = ?",
+            (_now().isoformat(timespec="seconds"), note["id"]),
         )
+    return dict(note)
 
 
-def list_interests() -> list[str]:
-    with _connect() as connection:
-        rows = connection.execute("SELECT topic FROM interests ORDER BY created_at").fetchall()
-    return [str(row["topic"]) for row in rows]
+def list_themes() -> list[str]:
+    with connect() as connection:
+        rows = connection.execute("SELECT name FROM themes ORDER BY created_at").fetchall()
+    return [str(row["name"]) for row in rows]
 
 
-def add_interest(topic: str) -> bool:
-    folded = topic.casefold()
-    with _connect() as connection:
-        existing = connection.execute("SELECT topic FROM interests").fetchall()
-        if any(str(row["topic"]).casefold() == folded for row in existing):
+def add_theme(name: str) -> bool:
+    """False when the Theme is already followed, ignoring case. Raises ThemeLimitReached past MAX_THEMES."""
+    folded = name.casefold()
+    with connect() as connection:
+        existing = [str(row["name"]) for row in connection.execute("SELECT name FROM themes")]
+        if any(theme.casefold() == folded for theme in existing):
             return False
+        if len(existing) >= MAX_THEMES:
+            raise ThemeLimitReached(f"The user already follows {MAX_THEMES} themes. Remove one first.")
         connection.execute(
-            "INSERT INTO interests (topic, created_at) VALUES (?, ?)",
-            (topic, _now().isoformat(timespec="seconds")),
+            "INSERT INTO themes (name, created_at) VALUES (?, ?)",
+            (name, _now().isoformat(timespec="seconds")),
         )
     return True
 
 
-def remove_interest(topic: str) -> bool:
-    folded = topic.casefold()
-    with _connect() as connection:
-        rows = connection.execute("SELECT topic FROM interests").fetchall()
-        match = next((str(row["topic"]) for row in rows if str(row["topic"]).casefold() == folded), None)
-        if match is None:
-            partial = [str(row["topic"]) for row in rows if folded in str(row["topic"]).casefold()]
-            if len(partial) != 1:
-                return False
-            match = partial[0]
-        cursor = connection.execute("DELETE FROM interests WHERE topic = ?", (match,))
-        return cursor.rowcount == 1
+def remove_theme(named: str) -> str:
+    """Stop following the Theme that matches; returns its full name. Raises NoMatch."""
+    with connect() as connection:
+        rows = connection.execute("SELECT name FROM themes").fetchall()
+        theme = str(_one_match(rows, named, lambda row: str(row["name"]))["name"])
+        connection.execute("DELETE FROM themes WHERE name = ?", (theme,))
+    return theme
 
 
 def get_setting(key: str) -> Optional[str]:
-    with _connect() as connection:
+    with connect() as connection:
         row = connection.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
     return None if row is None else str(row["value"])
 
 
 def set_setting(key: str, value: str) -> None:
-    with _connect() as connection:
+    with connect() as connection:
         connection.execute(
             "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (key, value),

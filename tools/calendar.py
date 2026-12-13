@@ -2,11 +2,7 @@ import datetime
 import json
 import textwrap
 import uuid
-from os import getenv
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Union, cast
-
-from db.session import ROOT
 
 from googleapiclient.discovery import Resource
 from googleapiclient.errors import HttpError
@@ -275,47 +271,3 @@ class CentiCalendarTools(GoogleCalendarTools):
         except HttpError as error:
             log_error(f"An error occurred while updating event: {error}")
             return json.dumps({"error": f"An error occurred: {error}"})
-
-
-def google_credentials_path(directory: Path) -> str:
-    configured = getenv("GOOGLE_CREDENTIALS_PATH")
-    if configured:
-        return configured
-    preferred = directory / "credentials.json"
-    if preferred.is_file():
-        return str(preferred)
-    downloaded = sorted(directory.glob("client_secret*.json"))
-    if downloaded:
-        return str(downloaded[0])
-    return str(preferred)
-
-
-def google_dir() -> Path:
-    """Local secrets stay in .secrets. On Render they live on the persistent disk."""
-    if getenv("CENTI_DATA_DIR", "").strip():
-        path = Path(getenv("CENTI_DATA_DIR", "").strip()) / "google"
-    else:
-        path = ROOT / ".secrets" / "google"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
-
-
-def open_calendar() -> CentiCalendarTools:
-    """Calendar client that reads the saved token and never opens a browser."""
-    calendar = build_calendar()
-    auth = getattr(calendar, "_auth", None)
-    if auth is not None:
-        auth.interactive = False
-    return calendar
-
-
-def build_calendar() -> CentiCalendarTools:
-    directory = google_dir()
-    calendar = CentiCalendarTools(
-        credentials_path=google_credentials_path(directory),
-        token_path=getenv("GOOGLE_TOKEN_PATH", str(directory / "token.json")),
-        quick_add_event=True,
-    )
-    if getenv("RENDER") and getattr(calendar, "_auth", None) is not None:
-        calendar._auth.interactive = False
-    return calendar
