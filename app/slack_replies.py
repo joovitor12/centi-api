@@ -1,4 +1,4 @@
-"""Post top-level Slack DMs in the conversation instead of under the message."""
+"""Post top-level Slack DMs in the conversation instead of under the message, and render replies as Markdown."""
 
 import contextlib
 from typing import Any, Dict
@@ -9,6 +9,9 @@ from agno.os.interfaces.slack import helpers as slack_helpers
 from agno.run.authorization import authorization_scope
 
 from app.tracing import chat_turn
+
+# Slack's markdown block holds at most 12,000 characters per message.
+MARKDOWN_LIMIT = 11_000
 
 _original_extract = slack_helpers.extract_event_context
 
@@ -26,6 +29,36 @@ def extract_event_context(event: Dict[str, Any]) -> Dict[str, Any]:
     if _top_level_dm(event):
         raw["thread_id"] = None
     return raw
+
+
+def markdown_chunks(text: str, limit: int = MARKDOWN_LIMIT) -> list[str]:
+    """Split a reply into pieces that fit one markdown block, breaking between paragraphs, then lines."""
+    chunks: list[str] = []
+    rest = text.strip()
+    while len(rest) > limit:
+        cut = rest.rfind("\n\n", 0, limit)
+        if cut <= 0:
+            cut = rest.rfind("\n", 0, limit)
+        if cut <= 0:
+            cut = limit
+        chunks.append(rest[:cut].rstrip())
+        rest = rest[cut:].lstrip("\n")
+    if rest:
+        chunks.append(rest)
+    return chunks
+
+
+async def reply(client: Any, ctx: Any, event_context: Any, message: str) -> None:
+    """The agent writes standard Markdown; Slack renders it only inside a markdown block, not in message text."""
+    for chunk in markdown_chunks(message or ""):
+        await client.chat_postMessage(
+            channel=event_context.channel,
+            thread_ts=event_context.thread_ts,
+            text=chunk,
+            blocks=[{"type": "markdown", "text": chunk}],
+            unfurl_links=ctx.unfurl_links,
+            unfurl_media=ctx.unfurl_media,
+        )
 
 
 async def run_event(event_context: Any, client: Any, ctx: Any) -> None:
@@ -59,3 +92,4 @@ def apply_dm_chat_replies() -> None:
     slack_helpers.extract_event_context = extract_event_context
     slack_context.extract_event_context = extract_event_context
     slack_executor.run_event = run_event
+    slack_executor._reply = reply
