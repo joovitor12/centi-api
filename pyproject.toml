@@ -5,7 +5,7 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "agno[mem0,os,slack,sqlite]>=3.2.1",
+    "agno[mem0,os,slack,sqlite]>=3.2.1,<3.3",
     "fpdf2>=2.9.0",
     "google-api-python-client>=2.202.0",
     "google-auth-httplib2>=0.4.4",

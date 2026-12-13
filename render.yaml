@@ -6,6 +6,7 @@ services:
     region: oregon
     buildCommand: uv sync --frozen
     startCommand: uv run python -m app.server
+    autoDeployTrigger: checksPass
     healthCheckPath: /health
     disk:
       name: centi-data
