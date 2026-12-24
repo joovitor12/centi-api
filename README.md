@@ -9,12 +9,12 @@ Agnostic Agent API for an assistant that is made to make life easier.
 | Value | What it uses |
 | --- | --- |
 | `cloud` (default) | OpenRouter. `CENTI_MODEL` defaults to `openrouter:gpt-5.5`. Needs `OPENROUTER_API_KEY`. Local Mem0 fact extraction uses `MEM0_MODEL` (default `openai/gpt-4.1-mini`) and embeddings use `openai/text-embedding-3-small` through OpenRouter. |
-| `local` | Ollama on this machine. The agent and `complete()` use `qwen3.8:27b` unless `CENTI_MODEL` is set to another Ollama tag. Mem0 uses the same chat model for fact extraction and `nomic-embed-text` for embeddings (768 dimensions). `OPENROUTER_API_KEY` is not used. |
+| `local` | Ollama on this machine. The agent and `complete()` use `qwen3:8b` unless `CENTI_MODEL` is set to another Ollama tag. Mem0 uses the same chat model for fact extraction and `nomic-embed-text` for embeddings (768 dimensions). `OPENROUTER_API_KEY` is not used. |
 
 Local defaults:
 
 - `CENTI_OLLAMA_HOST` — Ollama URL, default `http://localhost:11434`. `OLLAMA_HOST` is used if `CENTI_OLLAMA_HOST` is unset.
-- `CENTI_MODEL` — Ollama tag, default `qwen3.8:27b`. The cloud default `openrouter:gpt-5.5` is ignored in local mode.
+- `CENTI_MODEL` — Ollama tag, default `qwen3:8b`. The cloud default `openrouter:gpt-5.5` is ignored in local mode.
 - `MEM0_MODEL` — local Mem0 chat model, defaulting to the same tag as `CENTI_MODEL`.
 - `CENTI_EMBED_MODEL` — default `nomic-embed-text`.
 - `CENTI_EMBED_DIMS` — default `768`.
