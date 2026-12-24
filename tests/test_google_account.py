@@ -51,3 +51,13 @@ def test_seed_from_env_writes_where_the_tools_read_and_never_overwrites(monkeypa
     monkeypatch.setenv("GOOGLE_TOKEN_JSON", '{"token": "newer"}')
     google.seed_from_env()
     assert custom.read_text() == '{"token": "new"}'
+
+
+def test_reconnect_scopes_cover_calendar_and_gmail():
+    from app.google_oauth import CONNECT_SCOPES
+
+    assert CONNECT_SCOPES == [
+        "https://www.googleapis.com/auth/calendar.readonly",
+        "https://www.googleapis.com/auth/calendar",
+        "https://www.googleapis.com/auth/gmail.readonly",
+    ]
