@@ -94,15 +94,15 @@ def test_local_runtime_uses_ollama_without_openrouter_key(tmp_path, monkeypatch)
     monkeypatch.delenv("CENTI_MODEL", raising=False)
     monkeypatch.setenv("CENTI_OLLAMA_HOST", "http://ollama.internal:11434/")
 
-    assert app.llm.model_setting() == "ollama:qwen3.8:27b"
+    assert app.llm.model_setting() == "ollama:qwen3:8b"
     model = app.llm.build_model()
-    assert model.id == "qwen3.8:27b"
+    assert model.id == "qwen3:8b"
     assert model.host == "http://ollama.internal:11434"
     assert model.api_key is None
 
     config = tools.memory.local_mem0_config(tmp_path)
     assert config["llm"]["provider"] == "ollama"
-    assert config["llm"]["config"]["model"] == "qwen3.8:27b"
+    assert config["llm"]["config"]["model"] == "qwen3:8b"
     assert config["llm"]["config"]["ollama_base_url"] == "http://ollama.internal:11434"
     assert config["embedder"]["provider"] == "ollama"
     assert config["embedder"]["config"]["model"] == "nomic-embed-text"
@@ -129,7 +129,7 @@ def test_local_complete_does_not_need_openrouter(monkeypatch):
 
     class LocalModel:
         max_tokens = None
-        id = "qwen3.8:27b"
+        id = "qwen3:8b"
 
         def response(self, messages):
             return type("Reply", (), {"content": " local "})()

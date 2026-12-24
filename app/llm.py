@@ -7,7 +7,7 @@ from agno.models.utils import get_model
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 CLOUD_MODEL = "openrouter:gpt-5.5"
-LOCAL_MODEL = "qwen3.8:27b"
+LOCAL_MODEL = "qwen3:8b"
 DEFAULT_OLLAMA_HOST = "http://localhost:11434"
 RUNTIME_CLOUD = "cloud"
 RUNTIME_LOCAL = "local"
