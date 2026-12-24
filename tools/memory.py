@@ -6,12 +6,15 @@ from typing import Any, Dict, Optional, Union
 
 from mem0.client.main import MemoryClient
 
-from app.llm import OPENROUTER_BASE_URL
+from app.llm import OPENROUTER_BASE_URL, is_local, local_chat_model, ollama_host
 from db.session import data_dir
 
 from agno.run import RunContext
 from agno.tools.mem0 import Mem0Tools
 from agno.utils.log import log_debug, log_error, log_warning
+
+LOCAL_EMBED_MODEL = "nomic-embed-text"
+LOCAL_EMBED_DIMS = 768
 
 MEMORY_INSTRUCTIONS = (
     "Mem0 is Centi's long-term memory. "
@@ -23,27 +26,14 @@ MEMORY_INSTRUCTIONS = (
 
 
 def local_mem0_config(data_dir: Path) -> Dict[str, Any]:
-    """Local Mem0 store. Fact extraction and embeddings go through OpenRouter.
+    """On-disk Mem0 store. Cloud mode uses OpenRouter. Local mode uses Ollama.
 
-    Mem0's LLM takes no key here: it switches to OpenRouter on its own when OPENROUTER_API_KEY is set.
+    Cloud Mem0's LLM takes no key here: it switches to OpenRouter on its own when OPENROUTER_API_KEY is set.
+    Local mode uses Mem0's Ollama providers so that key cannot redirect memory traffic.
+    nomic-embed-text is 768-dimensional; Mem0's Ollama embedder otherwise defaults to 512, and Qdrant to 1536.
     """
-    return {
+    store = {
         "history_db_path": str(data_dir / "mem0_history.db"),
-        "llm": {
-            "provider": "openai",
-            "config": {
-                "model": getenv("MEM0_MODEL", "openai/gpt-4.1-mini"),
-                "temperature": 0.1,
-            },
-        },
-        "embedder": {
-            "provider": "openai",
-            "config": {
-                "model": "openai/text-embedding-3-small",
-                "api_key": getenv("OPENROUTER_API_KEY"),
-                "openai_base_url": OPENROUTER_BASE_URL,
-            },
-        },
         "vector_store": {
             "provider": "qdrant",
             "config": {
@@ -53,6 +43,45 @@ def local_mem0_config(data_dir: Path) -> Dict[str, Any]:
             },
         },
     }
+    if is_local():
+        host = ollama_host()
+        embed_model = getenv("CENTI_EMBED_MODEL", LOCAL_EMBED_MODEL).strip() or LOCAL_EMBED_MODEL
+        embed_dims = int(getenv("CENTI_EMBED_DIMS", str(LOCAL_EMBED_DIMS)))
+        store["llm"] = {
+            "provider": "ollama",
+            "config": {
+                "model": getenv("MEM0_MODEL", local_chat_model()),
+                "temperature": 0.1,
+                "ollama_base_url": host,
+            },
+        }
+        store["embedder"] = {
+            "provider": "ollama",
+            "config": {
+                "model": embed_model,
+                "embedding_dims": embed_dims,
+                "ollama_base_url": host,
+            },
+        }
+        store["vector_store"]["config"]["embedding_model_dims"] = embed_dims
+        return store
+
+    store["llm"] = {
+        "provider": "openai",
+        "config": {
+            "model": getenv("MEM0_MODEL", "openai/gpt-4.1-mini"),
+            "temperature": 0.1,
+        },
+    }
+    store["embedder"] = {
+        "provider": "openai",
+        "config": {
+            "model": "openai/text-embedding-3-small",
+            "api_key": getenv("OPENROUTER_API_KEY"),
+            "openai_base_url": OPENROUTER_BASE_URL,
+        },
+    }
+    return store
 
 
 class CentiMem0Tools(Mem0Tools):

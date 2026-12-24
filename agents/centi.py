@@ -2,7 +2,7 @@ from dotenv import load_dotenv
 
 from agno.agent import Agent
 
-from app.llm import model_setting
+from app.llm import agent_model
 from db.session import get_db
 from tools.digest import DigestTools
 from tools.google_account import build_calendar, build_gmail
@@ -13,7 +13,7 @@ load_dotenv()
 
 centi = Agent(
     name="Centi",
-    model=model_setting(),
+    model=agent_model(),
     db=get_db(),
     add_history_to_context=True,
     num_history_runs=15,

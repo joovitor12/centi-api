@@ -15,6 +15,8 @@ services:
     envVars:
       - key: CENTI_DATA_DIR
         value: /var/centi
+      - key: CENTI_RUNTIME
+        value: cloud
       - key: CENTI_MODEL
         value: openrouter:gpt-5.5
       - key: OPENROUTER_API_KEY
