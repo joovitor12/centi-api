@@ -14,6 +14,10 @@ from tools.calendar import CentiCalendarTools
 from agno.tools.google.auth import AuthConfig
 from agno.tools.google.gmail import GmailTools
 
+CALENDAR_SCOPES = [
+    "https://www.googleapis.com/auth/calendar.readonly",
+    "https://www.googleapis.com/auth/calendar",
+]
 GMAIL_SCOPE = ["https://www.googleapis.com/auth/gmail.readonly"]
 
 
@@ -140,8 +144,14 @@ def calendar_events(start: datetime, end: datetime, limit: int = 20) -> list[dic
             limit=limit, start_date=start.isoformat(), end_date=end.isoformat()
         )
     except Exception as error:
-        raise GoogleError(f"Calendar lookup failed: {error}") from error
-    events = _payload(raw, "Calendar lookup").get("events") or []
+        failure = GoogleError(f"Calendar lookup failed: {error}")
+        _offer_reconnect(failure)
+        raise failure from error
+    try:
+        events = _payload(raw, "Calendar lookup").get("events") or []
+    except GoogleError as error:
+        _offer_reconnect(error)
+        raise
     return [event for event in events if isinstance(event, dict)]
 
 
@@ -161,13 +171,30 @@ def inbox_mail(query: str, limit: int = 12) -> list[dict[str, str]]:
     try:
         raw = build_gmail(interactive=False).search_emails(query=query, count=limit)
     except Exception as error:
-        raise GoogleError(f"Inbox lookup failed: {error}") from error
+        failure = GoogleError(f"Inbox lookup failed: {error}")
+        _offer_reconnect(failure)
+        raise failure from error
+    try:
+        emails = _payload(raw, "Inbox lookup").get("emails") or []
+    except GoogleError as error:
+        _offer_reconnect(error)
+        raise
     return [
         {
             "from": str(item.get("from") or "")[:120],
             "subject": str(item.get("subject") or "(no subject)")[:160],
             "snippet": " ".join(str(item.get("body") or "").split())[:180],
         }
-        for item in _payload(raw, "Inbox lookup").get("emails") or []
+        for item in emails
         if isinstance(item, dict)
     ]
+
+
+def _offer_reconnect(error: Exception) -> None:
+    """Ask the Slack reconnect flow to send a sign-in link. Failures here must not hide the Google error."""
+    try:
+        from app.google_oauth import offer_reconnect_on_auth_failure
+
+        offer_reconnect_on_auth_failure(error)
+    except Exception:
+        return

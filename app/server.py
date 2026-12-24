@@ -14,6 +14,7 @@ from agno.os import AgentOS
 from agno.os.interfaces.slack import Slack
 
 from agents.centi import centi
+from app.google_oauth import attach_google_oauth
 from app.nudge_loop import nudge_lifespan
 from app.slack_replies import apply_dm_chat_replies
 
@@ -28,6 +29,7 @@ agent_os = AgentOS(
     lifespan=nudge_lifespan,
 )
 app = agent_os.get_app()
+attach_google_oauth(app)
 
 
 @app.get("/health")
