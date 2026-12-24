@@ -9,7 +9,21 @@ from app.delivery import Message
 @pytest.fixture(autouse=True)
 def data_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("CENTI_DATA_DIR", str(tmp_path))
-    for name in ("CENTI_BRIEFING_AT", "CENTI_DIGEST_AT", "RENDER", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
+    for name in (
+        "CENTI_BRIEFING_AT",
+        "CENTI_DIGEST_AT",
+        "CENTI_RUNTIME",
+        "CENTI_MODEL",
+        "CENTI_OLLAMA_HOST",
+        "CENTI_EMBED_MODEL",
+        "CENTI_EMBED_DIMS",
+        "MEM0_MODEL",
+        "OLLAMA_HOST",
+        "OLLAMA_API_KEY",
+        "RENDER",
+        "LANGFUSE_PUBLIC_KEY",
+        "LANGFUSE_SECRET_KEY",
+    ):
         monkeypatch.delenv(name, raising=False)
     return tmp_path
 
