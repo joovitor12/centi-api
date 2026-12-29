@@ -8,12 +8,16 @@ from app.jobs import (
     CANDIDATE_YEARS,
     DEFAULT_PROFILE,
     compose_job_digest,
+    fits_experience,
     is_match,
     job_nudges,
     keyword_score,
     load_profile,
     parse_listing,
     rank_jobs,
+    required_years,
+    search_jobs,
+    with_full_posting,
 )
 from db.nudges import get_setting, set_setting
 from tests.conftest import at
@@ -100,6 +104,58 @@ PREFERRED_YEARS = {
     "description": "Remote Python RAG role. 8+ years preferred.",
     "redirect_url": "https://example.com/jobs/10",
 }
+SNIPPET_OMITS_YEARS = {
+    "id": "11",
+    "title": "Sr AI Engineer / FDE",
+    "company": {"display_name": "Palni"},
+    "location": {"display_name": "Remote"},
+    "description": (
+        "Role: Sr AI Engineer. Remote worldwide. Build, deploy and improve AI agents in Python. "
+        "Connect agents to customer data and knowledge sources. Create eval sets and use them to "
+        "measure and improve accuracy. Monitor agents in production and fix issues quickly. "
+        "Demo your work, train users and drive adoption"
+    ),
+    "redirect_url": "https://www.adzuna.com/land/ad/11?utm_medium=api&utm_source=api",
+}
+SNIPPET_OMITS_RANGE = {
+    "id": "12",
+    "title": "Senior AI Forward Deployment Engineer",
+    "company": {"display_name": "DCM"},
+    "location": {"display_name": "Remote"},
+    "description": (
+        "We are seeking a Senior AI Forward Deployment Engineer to lead enterprise AI solutions. "
+        "Remote generative AI role. Python, RAG, agents, and customer engagement."
+    ),
+    "redirect_url": "https://www.adzuna.com/land/ad/12?utm_medium=api&utm_source=api",
+}
+FULL_POSTING_EIGHT_YEARS = """
+<html><body>
+<script type="application/ld+json">
+{"@type": "JobPosting", "title": "Sr AI Engineer / FDE",
+ "description": "<p>Build AI agents in Python. Remote.</p><p>What you must have</p><p>8+ years of software engineering experience</p>"}
+</script>
+</body></html>
+"""
+FULL_POSTING_SEVEN_YEARS = """
+<html><body>
+<script type="application/ld+json">
+{"@type": "JobPosting", "title": "Senior AI Forward Deployment Engineer",
+ "description": "<p>Remote Python RAG role.</p><p>Typically 7–12 years of relevant technology experience.</p>"}
+</script>
+</body></html>
+"""
+FULL_POSTING_NO_YEARS = """
+<html><body>
+<script type="application/ld+json">
+{"@type": "JobPosting", "title": "Sr AI Engineer / FDE",
+ "description": "<p>Build AI agents in Python. Remote worldwide. Work with customers and ship production agents.</p>"}
+</script>
+</body></html>
+"""
+
+
+def _unavailable_posting(url):
+    raise OSError("posting unavailable")
 
 
 @pytest.fixture
@@ -113,6 +169,7 @@ def adzuna(monkeypatch):
         ("us", "Forward Deployed Engineer"): [],
     }
     monkeypatch.setattr(app.jobs, "_adzuna", lambda country, what: listings[(country, what)])
+    monkeypatch.setattr(app.jobs, "_read_page", _unavailable_posting)
     monkeypatch.setattr(
         app.jobs,
         "complete",
@@ -177,6 +234,102 @@ def test_listings_that_require_more_years_than_the_candidate_are_dropped():
     assert is_match(parse_listing(PREFERRED_YEARS), PROFILE)
     assert not is_match(parse_listing(FIVE_YEARS), PROFILE)
     assert not is_match(parse_listing(OVER_YEARS), PROFILE)
+
+
+def test_years_after_the_snippet_are_read_from_the_full_posting(monkeypatch):
+    pages = {
+        "https://www.adzuna.com/details/11?utm_medium=api&utm_source=api": FULL_POSTING_EIGHT_YEARS,
+        "https://www.adzuna.com/details/12?utm_medium=api&utm_source=api": FULL_POSTING_SEVEN_YEARS,
+    }
+    monkeypatch.setattr(app.jobs, "_read_page", lambda url: pages[url])
+
+    palni = parse_listing(SNIPPET_OMITS_YEARS)
+    dcm = parse_listing(SNIPPET_OMITS_RANGE)
+    assert required_years(palni) is None
+    assert required_years(dcm) is None
+    assert is_match(palni, PROFILE)
+    assert is_match(dcm, PROFILE)
+
+    palni = with_full_posting(palni)
+    dcm = with_full_posting(dcm)
+    assert required_years(palni) == 8
+    assert required_years(dcm) == 7
+    assert not fits_experience(palni, PROFILE)
+    assert not fits_experience(dcm, PROFILE)
+    assert not is_match(palni, PROFILE)
+    assert not is_match(dcm, PROFILE)
+
+
+def test_a_failed_posting_fetch_keeps_the_snippet_years_behavior(monkeypatch):
+    monkeypatch.setattr(app.jobs, "_read_page", _unavailable_posting)
+    job = with_full_posting(parse_listing(SNIPPET_OMITS_YEARS))
+    assert "posting" not in job
+    assert required_years(job) is None
+    assert is_match(job, PROFILE)
+    over = with_full_posting(parse_listing(OVER_YEARS))
+    assert not is_match(over, PROFILE)
+
+
+def test_a_full_posting_with_no_years_is_kept(monkeypatch):
+    monkeypatch.setattr(app.jobs, "_read_page", lambda url: FULL_POSTING_NO_YEARS)
+    job = with_full_posting(parse_listing(SNIPPET_OMITS_YEARS))
+    assert required_years(job) is None
+    assert is_match(job, PROFILE)
+
+
+def test_search_drops_listings_whose_years_sit_after_the_snippet(adzuna, monkeypatch):
+    listings = {
+        ("br", "AI Engineer"): [REMOTE_AI, SNIPPET_OMITS_YEARS, SNIPPET_OMITS_RANGE],
+        ("br", "Forward Deployed Engineer"): [REMOTE_FDE],
+        ("us", "AI Engineer"): [],
+        ("us", "Forward Deployed Engineer"): [],
+    }
+    pages = {
+        "https://www.adzuna.com/details/11?utm_medium=api&utm_source=api": FULL_POSTING_EIGHT_YEARS,
+        "https://www.adzuna.com/details/12?utm_medium=api&utm_source=api": FULL_POSTING_SEVEN_YEARS,
+    }
+
+    def read_page(url):
+        if url in pages:
+            return pages[url]
+        raise OSError("posting unavailable")
+
+    monkeypatch.setattr(app.jobs, "_adzuna", lambda country, what: listings[(country, what)])
+    monkeypatch.setattr(app.jobs, "_read_page", read_page)
+
+    found = search_jobs(PROFILE)
+    ids = [job["id"] for job in found]
+    assert "1" in ids
+    assert "2" in ids
+    assert "11" not in ids
+    assert "12" not in ids
+
+
+def test_the_digest_omits_snippet_listings_whose_full_posting_requires_more_years(sender, adzuna, monkeypatch):
+    listings = {
+        ("br", "AI Engineer"): [REMOTE_AI, SNIPPET_OMITS_YEARS],
+        ("br", "Forward Deployed Engineer"): [REMOTE_FDE],
+        ("us", "AI Engineer"): [],
+        ("us", "Forward Deployed Engineer"): [],
+    }
+    pages = {"https://www.adzuna.com/details/11?utm_medium=api&utm_source=api": FULL_POSTING_EIGHT_YEARS}
+
+    def read_page(url):
+        if url in pages:
+            return pages[url]
+        raise OSError("posting unavailable")
+
+    monkeypatch.setattr(app.jobs, "_adzuna", lambda country, what: listings[(country, what)])
+    monkeypatch.setattr(app.jobs, "_read_page", read_page)
+    monkeypatch.setattr(app.jobs, "complete", lambda prompt, max_tokens: "sorry")
+
+    deliver([job_nudges], at(12, 8, 0), sender)
+
+    text = sender.texts[0]
+    assert "Senior AI Engineer" in text
+    assert "Forward Deployed Engineer" in text
+    assert "Sr AI Engineer / FDE" not in text
+    assert "https://www.adzuna.com/land/ad/11" not in text
 
 
 def test_a_stored_profile_without_years_uses_the_cv_timeline():
