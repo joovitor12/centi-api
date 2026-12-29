@@ -6,6 +6,7 @@ from app.briefing import briefing_nudges
 from app.clock import ZONE
 from app.delivery import Due, Message, deliver
 from app.digest import inbox_nudges, newsletter_nudges
+from app.jobs import job_nudges
 from app.meeting_prep import prep_nudges
 from app.note_chase import chase_nudges
 from app.slack_dm import SlackDm
@@ -28,7 +29,7 @@ def reminder_nudges(now: datetime) -> list[Due]:
     ]
 
 
-JOBS = (reminder_nudges, briefing_nudges, chase_nudges, prep_nudges, newsletter_nudges, inbox_nudges)
+JOBS = (reminder_nudges, briefing_nudges, chase_nudges, prep_nudges, newsletter_nudges, inbox_nudges, job_nudges)
 
 
 def tick() -> None:

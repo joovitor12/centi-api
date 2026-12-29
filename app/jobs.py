@@ -1,0 +1,304 @@
+"""Daily remote job digest: Adzuna listings ranked against the stored matching profile."""
+
+import json
+import re
+from datetime import date, datetime
+from os import getenv
+from typing import Any, Optional
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from app.clock import at_clock, heading_date, next_midnight
+from app.delivery import Due, Message
+from app.llm import complete
+from app.tracing import observation
+from db.nudges import get_setting, set_setting
+from tools.digest import digest_at
+
+from agno.utils.log import log_error
+
+PROFILE_KEY = "job_profile"
+ADZUNA_COUNTRIES = ("br", "us")
+MAX_DAYS_OLD = 2
+MAX_PER_SEARCH = 20
+MAX_JOBS = 8
+
+DEFAULT_PROFILE: dict[str, Any] = {
+    "roles": ["AI Engineer", "Forward Deployed Engineer"],
+    "seniority": ["mid", "senior"],
+    "location": "remote",
+    "regions": ["LATAM", "worldwide"],
+    "languages": ["English"],
+    "skills": [
+        "Python",
+        "LLMs",
+        "Generative AI",
+        "RAG",
+        "LangChain",
+        "LangGraph",
+        "FastAPI",
+        "SQL",
+        "agentic workflows",
+        "Java",
+        "Spring Boot",
+        "MongoDB",
+        "FAISS",
+        "Milvus",
+        "Redis",
+        "GCP",
+        "Docker",
+        "Kubernetes",
+        "Langfuse",
+        "LangSmith",
+    ],
+    "exclude_companies": ["Settlemate"],
+    "exclude_title_terms": [
+        "intern",
+        "internship",
+        "junior",
+        "jr.",
+        "staff",
+        "principal",
+        "director",
+        "head of",
+        "vp ",
+        "vice president",
+    ],
+}
+
+_REMOTE = re.compile(
+    r"\b(remote|remoto|anywhere|worldwide|latam|latin america|work from home|wfh|distributed|home office)\b",
+    re.I,
+)
+_ROLE = re.compile(
+    r"\b(ai engineer|artificial intelligence engineer|machine learning engineer|ml engineer|"
+    r"llm engineer|applied ai|generative ai|forward[- ]deployed|fde)\b",
+    re.I,
+)
+_PORTUGUESE_TITLE = re.compile(r"\b(engenheiro|desenvolvedor|vaga|est[aá]gio)\b", re.I)
+_LINKEDIN = re.compile(r"(^|\.)linkedin\.com$", re.I)
+
+
+class JobsError(RuntimeError):
+    pass
+
+
+def jobs_configured() -> bool:
+    return bool(getenv("ADZUNA_APP_ID", "").strip() and getenv("ADZUNA_APP_KEY", "").strip())
+
+
+def load_profile() -> dict[str, Any]:
+    """The matching profile. Seeds the CV facts on first read. Contact details are never stored."""
+    raw = get_setting(PROFILE_KEY)
+    if raw:
+        try:
+            stored = json.loads(raw)
+        except json.JSONDecodeError:
+            stored = None
+        if isinstance(stored, dict) and stored.get("roles"):
+            return stored
+    profile = json.loads(json.dumps(DEFAULT_PROFILE))
+    set_setting(PROFILE_KEY, json.dumps(profile))
+    return profile
+
+
+def _adzuna(country: str, what: str) -> list[dict[str, Any]]:
+    app_id = getenv("ADZUNA_APP_ID", "").strip()
+    app_key = getenv("ADZUNA_APP_KEY", "").strip()
+    if not app_id or not app_key:
+        raise JobsError("Adzuna is not configured")
+    query = urlencode(
+        {
+            "app_id": app_id,
+            "app_key": app_key,
+            "results_per_page": str(MAX_PER_SEARCH),
+            "what": what,
+            "what_or": "remote",
+            "max_days_old": str(MAX_DAYS_OLD),
+            "sort_by": "date",
+            "content-type": "application/json",
+        }
+    )
+    request = Request(
+        f"https://api.adzuna.com/v1/api/jobs/{country}/search/1?{query}",
+        headers={"User-Agent": "Centi/1.0", "Accept": "application/json"},
+    )
+    try:
+        with urlopen(request, timeout=15) as response:
+            payload = json.loads(response.read().decode())
+    except Exception as error:
+        raise JobsError(f"Adzuna search failed for {country}") from error
+    results = payload.get("results") if isinstance(payload, dict) else None
+    if not isinstance(results, list):
+        raise JobsError(f"Adzuna search for {country} returned an unexpected reply")
+    return [row for row in results if isinstance(row, dict)]
+
+
+def _text(value: Any) -> str:
+    if isinstance(value, dict):
+        return str(value.get("display_name") or "").strip()
+    return str(value or "").strip()
+
+
+def parse_listing(row: dict[str, Any]) -> Optional[dict[str, str]]:
+    title = _text(row.get("title"))
+    link = _text(row.get("redirect_url") or row.get("url"))
+    if not title or not link:
+        return None
+    host = ""
+    if "://" in link:
+        host = link.split("://", 1)[1].split("/", 1)[0].split(":", 1)[0].lower()
+    if _LINKEDIN.search(host):
+        return None
+    location = _text(row.get("location"))
+    company = _text(row.get("company"))
+    description = _text(row.get("description"))
+    return {
+        "id": _text(row.get("id")) or link,
+        "title": title,
+        "company": company,
+        "location": location,
+        "link": link,
+        "description": description,
+    }
+
+
+def _blob(job: dict[str, str]) -> str:
+    return " ".join(job.get(key, "") for key in ("title", "company", "location", "description"))
+
+
+def is_match(job: dict[str, str], profile: dict[str, Any]) -> bool:
+    title = job.get("title", "")
+    blob = _blob(job)
+    if _PORTUGUESE_TITLE.search(title):
+        return False
+    if not _ROLE.search(title) and not _ROLE.search(blob):
+        return False
+    if profile.get("location") == "remote" and not _REMOTE.search(blob):
+        return False
+    lowered_title = f" {title.casefold()} "
+    for term in profile.get("exclude_title_terms") or []:
+        if term.casefold() in lowered_title:
+            return False
+    company = job.get("company", "").casefold()
+    for name in profile.get("exclude_companies") or []:
+        if name.casefold() and name.casefold() in company:
+            return False
+    return True
+
+
+def keyword_score(job: dict[str, str], profile: dict[str, Any]) -> int:
+    blob = _blob(job).casefold()
+    title = job.get("title", "").casefold()
+    score = 0
+    for skill in profile.get("skills") or []:
+        if str(skill).casefold() in blob:
+            score += 2
+    for role in profile.get("roles") or []:
+        if str(role).casefold() in title:
+            score += 5
+    if "senior" in title:
+        score += 2
+    if "forward" in title and "deploy" in title:
+        score += 3
+    return score
+
+
+def search_jobs(profile: dict[str, Any]) -> list[dict[str, str]]:
+    seen: set[str] = set()
+    found: list[dict[str, str]] = []
+    for country in ADZUNA_COUNTRIES:
+        for role in profile.get("roles") or []:
+            for row in _adzuna(country, str(role)):
+                job = parse_listing(row)
+                if job is None or job["id"] in seen:
+                    continue
+                seen.add(job["id"])
+                if is_match(job, profile):
+                    found.append(job)
+    return found
+
+
+def _rank_prompt(profile: dict[str, Any], jobs: list[dict[str, str]]) -> str:
+    packed = "\n".join(
+        f"{job['id']}. {job['title']} at {job['company'] or 'unknown'} ({job['location'] or 'n/a'}). "
+        f"{job['description'][:240]}"
+        for job in jobs
+    )
+    return (
+        "Rank these remote job listings for this matching profile. "
+        "Use only the listings and the profile. Do not invent jobs. "
+        'Reply with JSON only, shaped as {"ids": ["...", ...]}: ids are listing ids from best match to worst, '
+        "including only listings that fit the profile.\n\n"
+        f"Profile: {json.dumps({key: profile[key] for key in ('roles', 'seniority', 'location', 'regions', 'languages', 'skills') if key in profile})}\n\n"
+        f"{packed}"
+    )
+
+
+def rank_jobs(jobs: list[dict[str, str]], profile: dict[str, Any]) -> list[dict[str, str]]:
+    scored = sorted(jobs, key=lambda job: keyword_score(job, profile), reverse=True)
+    if not scored:
+        return []
+    by_id = {job["id"]: job for job in scored}
+    try:
+        raw = complete(_rank_prompt(profile, scored[:20]), max_tokens=700)
+        start, end = raw.find("{"), raw.rfind("}")
+        if start == -1 or end <= start:
+            raise ValueError("no JSON object in the reply")
+        ids = [str(item) for item in json.loads(raw[start : end + 1]).get("ids") or []]
+        ranked = [by_id[item] for item in ids if item in by_id]
+        leftover = [job for job in scored if job["id"] not in {item["id"] for item in ranked}]
+        ordered = ranked + leftover
+    except Exception as error:
+        log_error(f"Job ranking failed: {error}")
+        ordered = scored
+    return ordered[:MAX_JOBS]
+
+
+def _line(job: dict[str, str]) -> str:
+    company = job["company"] or "Unknown company"
+    location = job["location"] or "Remote"
+    return f"• *{job['title']}* — {company} ({location})\n  {job['link']}"
+
+
+def compose_job_digest(now: datetime) -> Message:
+    profile = load_profile()
+    with observation(
+        "write-job-digest",
+        as_type="chain",
+        input={"roles": profile.get("roles"), "location": profile.get("location")},
+        metadata={"nudge": "job-digest"},
+        tags=["nudge"],
+    ) as trace:
+        with observation(
+            "fetch-jobs",
+            as_type="retriever",
+            input={"countries": list(ADZUNA_COUNTRIES), "roles": profile.get("roles")},
+        ) as step:
+            found = search_jobs(profile)
+            step.update(output=[{"id": job["id"], "title": job["title"]} for job in found])
+        ranked = rank_jobs(found, profile)
+        heading = f"*Jobs, {heading_date(now.date())}*"
+        if not ranked:
+            text = f"{heading}\nNo matching remote jobs today."
+        else:
+            text = heading + "\n" + "\n".join(_line(job) for job in ranked)
+        trace.update(output={"count": len(ranked)})
+    return Message(text)
+
+
+def job_key(day: date) -> str:
+    return f"jobs:{day.isoformat()}"
+
+
+def job_nudges(now: datetime) -> list[Due]:
+    load_profile()
+    if not jobs_configured() or now < at_clock(now, digest_at()):
+        return []
+    return [
+        Due(
+            key=job_key(now.date()),
+            compose=lambda: compose_job_digest(now),
+            expires_at=next_midnight(now),
+        )
+    ]

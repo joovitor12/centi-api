@@ -37,3 +37,7 @@ services:
         sync: false
       - key: LANGFUSE_BASE_URL
         sync: false
+      - key: ADZUNA_APP_ID
+        sync: false
+      - key: ADZUNA_APP_KEY
+        sync: false

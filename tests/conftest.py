@@ -23,6 +23,8 @@ def data_dir(tmp_path, monkeypatch):
         "RENDER",
         "LANGFUSE_PUBLIC_KEY",
         "LANGFUSE_SECRET_KEY",
+        "ADZUNA_APP_ID",
+        "ADZUNA_APP_KEY",
     ):
         monkeypatch.delenv(name, raising=False)
     return tmp_path

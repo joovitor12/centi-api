@@ -7,7 +7,7 @@ Centi is a personal assistant that lives in a Slack direct message: it keeps the
 ### Nudges
 
 **Nudge**:
-A message Centi sends on its own, without being asked. Every **Reminder**, **Briefing**, **Chase**, **Meeting prep**, **Newsletter** and **Inbox summary** is a Nudge.
+A message Centi sends on its own, without being asked. Every **Reminder**, **Briefing**, **Chase**, **Meeting prep**, **Newsletter**, **Inbox summary** and **Job digest** is a Nudge.
 _Avoid_: notification, push, proactive message
 
 **Reminder**:
@@ -33,6 +33,10 @@ _Avoid_: digest
 A **Nudge** summarizing the last day's inbox mail, leaving out promotions and social mail.
 _Avoid_: digest, mail digest
 
+**Job digest**:
+A **Nudge** listing remote AI Engineer and Forward Deployed Engineer jobs, ranked against the stored matching profile. It lists links only and does not apply.
+_Avoid_: job newsletter, LinkedIn digest
+
 **Expiry**:
 The moment after which an undelivered **Nudge** is dropped instead of sent: midnight for a daily **Nudge**, the event start for a **Meeting prep**, never for a **Reminder**.
 
@@ -42,7 +46,7 @@ The moment after which an undelivered **Nudge** is dropped instead of sent: midn
 The user's daily clock time for the **Briefing**.
 
 **Digest time**:
-The user's daily clock time for the **Newsletters** and the **Inbox summary**.
+The user's daily clock time for the **Newsletters**, the **Inbox summary** and the **Job digest**.
 _Avoid_: newsletter time
 
 **Home time zone**:
@@ -61,3 +65,6 @@ _Avoid_: interest, subject, topic
 **Memory**:
 Durable facts and preferences about the user that Centi recalls in conversation and in **Meeting preps**.
 _Avoid_: notes (for facts)
+
+**Matching profile**:
+The stored roles, seniority, remote regions, languages and skills used to rank the **Job digest**. It holds no contact details.
