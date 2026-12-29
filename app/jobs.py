@@ -22,10 +22,14 @@ ADZUNA_COUNTRIES = ("br", "us")
 MAX_DAYS_OLD = 2
 MAX_PER_SEARCH = 20
 MAX_JOBS = 8
+# CV timeline, internships included. Used when the stored profile has no years value.
+CANDIDATE_YEARS = 4.5
+RANK_MAX_TOKENS = 2000
 
 DEFAULT_PROFILE: dict[str, Any] = {
     "roles": ["AI Engineer", "Forward Deployed Engineer"],
     "seniority": ["mid", "senior"],
+    "years": CANDIDATE_YEARS,
     "location": "remote",
     "regions": ["LATAM", "worldwide"],
     "languages": ["English"],
@@ -77,6 +81,33 @@ _ROLE = re.compile(
 )
 _PORTUGUESE_TITLE = re.compile(r"\b(engenheiro|desenvolvedor|vaga|est[aá]gio)\b", re.I)
 _LINKEDIN = re.compile(r"(^|\.)linkedin\.com$", re.I)
+_YEARS = re.compile(
+    r"(?:(?P<qual>at least|minimum(?: of)?|min\.?|over|more than)\s+)?"
+    r"(?P<min>\d+(?:\.\d+)?)\s*\+?\s*"
+    r"(?:(?:-|–|to)\s*\d+(?:\.\d+)?\s*)?"
+    r"(?:\+\s*)?"
+    r"(?:years?|yrs?)\b"
+    r"(?!\s+ago)",
+    re.I,
+)
+_WORD_YEARS = re.compile(
+    r"\b(?P<word>one|two|three|four|five|six|seven|eight|nine|ten)"
+    r"(?:\s*\+|\s+plus)?\s+(?:years?|yrs?)\b(?!\s+ago)",
+    re.I,
+)
+_OPTIONAL_YEARS = re.compile(r"\b(preferred|nice[- ]to[- ]have|bonus)\b", re.I)
+_WORD_YEAR_VALUE = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+}
 
 
 class JobsError(RuntimeError):
@@ -96,6 +127,9 @@ def load_profile() -> dict[str, Any]:
         except json.JSONDecodeError:
             stored = None
         if isinstance(stored, dict) and stored.get("roles"):
+            if "years" not in stored:
+                stored["years"] = CANDIDATE_YEARS
+                set_setting(PROFILE_KEY, json.dumps(stored))
             return stored
     profile = json.loads(json.dumps(DEFAULT_PROFILE))
     set_setting(PROFILE_KEY, json.dumps(profile))
@@ -167,6 +201,41 @@ def _blob(job: dict[str, str]) -> str:
     return " ".join(job.get(key, "") for key in ("title", "company", "location", "description"))
 
 
+def candidate_years(profile: dict[str, Any]) -> float:
+    """Years of experience used for matching. Stored profile wins; otherwise the CV timeline."""
+    try:
+        years = float(profile.get("years", CANDIDATE_YEARS))
+    except (TypeError, ValueError):
+        return CANDIDATE_YEARS
+    return years if years > 0 else CANDIDATE_YEARS
+
+
+def _optional_years(blob: str, start: int, end: int) -> bool:
+    window = blob[max(0, start - 40) : min(len(blob), end + 40)]
+    return bool(_OPTIONAL_YEARS.search(window))
+
+
+def required_years(job: dict[str, str]) -> Optional[float]:
+    """Highest clearly required years in the title or description, or None if unstated."""
+    blob = f"{job.get('title', '')} {job.get('description', '')}"
+    found: list[float] = []
+    for match in _YEARS.finditer(blob):
+        if _optional_years(blob, match.start(), match.end()):
+            continue
+        found.append(float(match.group("min")))
+    for match in _WORD_YEARS.finditer(blob):
+        if _optional_years(blob, match.start(), match.end()):
+            continue
+        found.append(float(_WORD_YEAR_VALUE[match.group("word").casefold()]))
+    return max(found) if found else None
+
+
+def fits_experience(job: dict[str, str], profile: dict[str, Any]) -> bool:
+    """Keep a listing unless its required years are clearly above the candidate's."""
+    needed = required_years(job)
+    return needed is None or needed <= candidate_years(profile)
+
+
 def is_match(job: dict[str, str], profile: dict[str, Any]) -> bool:
     title = job.get("title", "")
     blob = _blob(job)
@@ -184,7 +253,7 @@ def is_match(job: dict[str, str], profile: dict[str, Any]) -> bool:
     for name in profile.get("exclude_companies") or []:
         if name.casefold() and name.casefold() in company:
             return False
-    return True
+    return fits_experience(job, profile)
 
 
 def keyword_score(job: dict[str, str], profile: dict[str, Any]) -> int:
@@ -228,24 +297,52 @@ def _rank_prompt(profile: dict[str, Any], jobs: list[dict[str, str]]) -> str:
     return (
         "Rank these remote job listings for this matching profile. "
         "Use only the listings and the profile. Do not invent jobs. "
+        f"Drop listings whose required experience is clearly above {candidate_years(profile)} years. "
         'Reply with JSON only, shaped as {"ids": ["...", ...]}: ids are listing ids from best match to worst, '
         "including only listings that fit the profile.\n\n"
-        f"Profile: {json.dumps({key: profile[key] for key in ('roles', 'seniority', 'location', 'regions', 'languages', 'skills') if key in profile})}\n\n"
+        f"Profile: {json.dumps({**{key: profile[key] for key in ('roles', 'seniority', 'location', 'regions', 'languages', 'skills') if key in profile}, 'years': candidate_years(profile)})}\n\n"
         f"{packed}"
     )
 
 
+def _rank_payload(raw: str) -> Any:
+    text = (raw or "").strip()
+    fence = re.search(r"```(?:json)?\s*(.*?)\s*```", text, re.S | re.I)
+    if fence:
+        text = fence.group(1).strip()
+    for opener, closer in (("{", "}"), ("[", "]")):
+        start, end = text.find(opener), text.rfind(closer)
+        if start == -1 or end <= start:
+            continue
+        try:
+            return json.loads(text[start : end + 1])
+        except json.JSONDecodeError:
+            continue
+    raise ValueError("no JSON object in the reply")
+
+
+def _rank_ids(raw: str) -> list[str]:
+    payload = _rank_payload(raw)
+    if isinstance(payload, dict):
+        ids = payload.get("ids") or []
+    elif isinstance(payload, list):
+        ids = payload
+    else:
+        raise ValueError("no JSON object in the reply")
+    if not isinstance(ids, list):
+        raise ValueError("no JSON object in the reply")
+    return [str(item) for item in ids]
+
+
 def rank_jobs(jobs: list[dict[str, str]], profile: dict[str, Any]) -> list[dict[str, str]]:
-    scored = sorted(jobs, key=lambda job: keyword_score(job, profile), reverse=True)
+    eligible = [job for job in jobs if fits_experience(job, profile)]
+    scored = sorted(eligible, key=lambda job: keyword_score(job, profile), reverse=True)
     if not scored:
         return []
     by_id = {job["id"]: job for job in scored}
     try:
-        raw = complete(_rank_prompt(profile, scored[:20]), max_tokens=700)
-        start, end = raw.find("{"), raw.rfind("}")
-        if start == -1 or end <= start:
-            raise ValueError("no JSON object in the reply")
-        ids = [str(item) for item in json.loads(raw[start : end + 1]).get("ids") or []]
+        raw = complete(_rank_prompt(profile, scored[:20]), max_tokens=RANK_MAX_TOKENS)
+        ids = _rank_ids(raw)
         ranked = [by_id[item] for item in ids if item in by_id]
         leftover = [job for job in scored if job["id"] not in {item["id"] for item in ranked}]
         ordered = ranked + leftover

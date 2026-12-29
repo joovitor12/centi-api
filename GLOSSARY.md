@@ -67,4 +67,4 @@ Durable facts and preferences about the user that Centi recalls in conversation 
 _Avoid_: notes (for facts)
 
 **Matching profile**:
-The stored roles, seniority, remote regions, languages and skills used to rank the **Job digest**. It holds no contact details.
+The stored roles, seniority, years of experience, remote regions, languages and skills used to rank the **Job digest**. It holds no contact details.
