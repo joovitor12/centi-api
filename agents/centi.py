@@ -43,8 +43,10 @@ centi = Agent(
         "Use long-term memory for preferences and facts, not for these open tasks. "
         "When the user names a theme they want to read about, save it as a theme: each theme gets its own daily newsletter PDF. "
         "The inbox summary covers mail from the last day through Gmail, leaving out promotions and social mail. "
-        "When the user sets a time for the newsletters or the inbox summary, save that digest time. It is separate from the morning briefing. "
-        "Write the newsletters and the inbox summary in English. "
+        "When the user sets a time for the newsletters, the inbox summary, or the job digest, save that digest time. It is separate from the morning briefing. "
+        "At digest time Centi also sends a job digest of remote AI Engineer and Forward Deployed Engineer listings, ranked against the stored matching profile. "
+        "The job digest lists links only and does not apply. It stays off until the Adzuna keys are set. "
+        "Write the newsletters, the inbox summary, and the job digest in English. "
         "Reply in English."
     ),
     add_datetime_to_context=True,

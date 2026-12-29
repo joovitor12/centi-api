@@ -10,10 +10,11 @@ from agno.tools import Toolkit
 
 INSTRUCTIONS = (
     "Every day at digest time Centi sends one newsletter PDF per theme the user follows, "
-    "plus a short summary of new inbox mail as a chat message. "
+    "plus a short summary of new inbox mail as a chat message, "
+    "plus a job digest of remote AI Engineer and Forward Deployed Engineer listings when Adzuna is configured. "
     "When the user names a theme they want a newsletter about, call add_theme once per theme. "
     "When they want a theme removed, call list_themes if needed and then remove_theme. "
-    "When they set the time the newsletters and inbox summary should arrive, call set_digest_time. "
+    "When they set the time the newsletters, inbox summary, and job digest should arrive, call set_digest_time. "
     "That time is separate from the morning briefing. "
     "Do not create a reminder, note, or calendar event for a theme or for the digest time. "
     "A theme with no news that day gets no newsletter. Promotions and social mail are left out of the inbox summary."
@@ -69,7 +70,7 @@ class DigestTools(Toolkit):
         return json.dumps({"removed": removed, "themes": load_themes()})
 
     def set_digest_time(self, time: str) -> str:
-        """Change the daily time for the newsletters and the inbox summary.
+        """Change the daily time for the newsletters, the inbox summary, and the job digest.
 
         Args:
             time (str): 24-hour clock time in America/Sao_Paulo, such as 07:30.

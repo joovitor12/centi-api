@@ -1,4 +1,4 @@
-"""What goes out at digest time: one Newsletter per Theme and the Inbox summary."""
+"""What goes out at digest time: one Newsletter per Theme and the Inbox summary. The Job digest is composed in app.jobs."""
 
 from datetime import date, datetime
 
