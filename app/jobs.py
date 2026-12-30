@@ -134,6 +134,26 @@ _LATAM_PLACE = re.compile(
     r"dominican republic|puerto rico)\b",
     re.I,
 )
+_BRAZIL_CITY = re.compile(
+    r"\b(s[aã]o paulo|rio de janeiro|belo horizonte|bras[ií]lia|curitiba|porto alegre|"
+    r"recife|salvador|fortaleza|campinas|manaus|bel[eé]m|goi[aâ]nia|florian[oó]polis|"
+    r"vit[oó]ria|natal|jo[aã]o pessoa|macei[oó]|teresina|s[aã]o lu[ií]s|campo grande|"
+    r"cuiab[aá]|porto velho|macap[aá]|boa vista|palmas|aracaju)\b",
+    re.I,
+)
+_BRL_PAY = re.compile(r"R\$\s*[\d.]|\bBRL\b|\breais\b", re.I)
+_USD_PAY = re.compile(r"(?:US)?\$\s*\d|\bUSD\b|\bpayrate\b", re.I)
+_PAGE_HEADERS = (
+    {
+        "User-Agent": (
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+    },
+    {"User-Agent": "Centi/1.0", "Accept": "text/html,application/xhtml+xml"},
+)
 _LOCKED_PHRASE = re.compile(
     r"\b("
     r"(?:us|usa|u\.s\.a?|united states)[- ]only|"
@@ -495,14 +515,19 @@ def _usable_posting(text: str) -> bool:
 
 
 def _read_page(url: str) -> str:
-    request = Request(
-        url,
-        headers={"User-Agent": "Centi/1.0", "Accept": "text/html,application/xhtml+xml"},
-    )
-    with urlopen(request, timeout=POSTING_TIMEOUT) as response:
-        raw = response.read(POSTING_MAX_BYTES)
-        charset = response.headers.get_content_charset() or "utf-8"
-    return raw.decode(charset, "replace")
+    last_error: Optional[Exception] = None
+    for headers in _PAGE_HEADERS:
+        request = Request(url, headers=headers)
+        try:
+            with urlopen(request, timeout=POSTING_TIMEOUT) as response:
+                raw = response.read(POSTING_MAX_BYTES)
+                charset = response.headers.get_content_charset() or "utf-8"
+            return raw.decode(charset, "replace")
+        except Exception as error:
+            last_error = error
+    if last_error:
+        raise last_error
+    raise OSError("posting unavailable")
 
 
 def _read_listing_pages(job: dict[str, str]) -> list[str]:
@@ -587,11 +612,16 @@ def fits_experience(job: dict[str, str], profile: dict[str, Any]) -> bool:
     return needed is None or needed <= candidate_years(profile)
 
 
-def _region_blob(job: dict[str, str]) -> str:
+def _job_text(job: dict[str, str]) -> str:
+    """Listing fields that describe the role. Page chrome is excluded."""
     return " ".join(
         job.get(key, "")
-        for key in ("title", "location", "area", "description", "posting", "page", "requirements")
+        for key in ("title", "location", "area", "description", "posting", "requirements")
     )
+
+
+def _region_blob(job: dict[str, str]) -> str:
+    return " ".join((_job_text(job), job.get("page", "")))
 
 
 def _place_open_to_brazil(place: str) -> bool:
@@ -604,20 +634,38 @@ def _place_locked(place: str) -> bool:
     return bool(_EXCLUDING_PLACE.search(place) or _US_STATE.search(place))
 
 
+def _brazil_city_locked(job: dict[str, str]) -> bool:
+    place = f"{job.get('location', '')} {job.get('area', '')}"
+    if not _BRAZIL_CITY.search(place):
+        return False
+    return not _REMOTE.search(_job_text(job))
+
+
+def _brl_only(job: dict[str, str]) -> bool:
+    text = _job_text(job)
+    return bool(_BRL_PAY.search(text) and not _USD_PAY.search(text))
+
+
 def fits_region(job: dict[str, str]) -> bool:
     """Keep a remote listing unless he cannot apply from Recife.
 
-    A US, US-state, or other country label on the Adzuna location is not a lock.
-    Drop only a region-blocked page or an explicit country lock that excludes him.
+    Drop a region-blocked page, an explicit country lock, Adzuna
+    applicantLocationRequirements that exclude Brazil, a Brazil city-locked
+    role, or a BRL-only listing. A US location label alone is not a lock.
+    Adzuna country-picker chrome that mentions Brazil is not an open region.
     """
-    blob = _region_blob(job)
-    if _UNAVAILABLE_REGION.search(blob):
+    job_text = _job_text(job)
+    page = job.get("page", "")
+    if _UNAVAILABLE_REGION.search(page) or _UNAVAILABLE_REGION.search(job_text):
         return False
-    if _OPEN_REGION.search(blob) or _BRAZIL_PLACE.search(blob) or _LATAM_PLACE.search(blob):
-        return True
-    if _LOCKED_PHRASE.search(blob):
+    if _LOCKED_PHRASE.search(job_text):
         return False
-    if _place_locked(job.get("requirements", "")):
+    open_to_him = bool(
+        _OPEN_REGION.search(job_text) or _BRAZIL_PLACE.search(job_text) or _LATAM_PLACE.search(job_text)
+    )
+    if _place_locked(job.get("requirements", "")) and not open_to_him:
+        return False
+    if _brl_only(job) or _brazil_city_locked(job):
         return False
     return True
 
@@ -699,8 +747,9 @@ def _rank_prompt(profile: dict[str, Any], jobs: list[dict[str, str]]) -> str:
         "Rank these remote job listings for this matching profile. "
         "Use only the listings and the profile. Do not invent jobs. "
         f"Drop listings whose required experience is clearly above {candidate_years(profile)} years. "
-        "Drop listings he cannot apply to from Recife: a region-unavailable page, or an explicit country lock such as US-only. "
-        "Keep remote worldwide, LATAM, and remote USD roles whose location is only labeled US. "
+        "Drop listings he cannot apply to from Recife: a region-unavailable page, an explicit country lock such as US-only, "
+        "Adzuna applicant location requirements limited to the US, US work authorization, a Brazil city-locked role, or BRL-only pay. "
+        "Keep remote worldwide, LATAM, and remote USD roles he can apply to from Recife. "
         'Reply with JSON only, shaped as {"ids": ["...", ...]}: ids are listing ids from best match to worst, '
         "including only listings that fit the profile.\n\n"
         f"Profile: {json.dumps({**{key: profile[key] for key in ('roles', 'seniority', 'location', 'regions', 'languages', 'skills') if key in profile}, 'years': candidate_years(profile)})}\n\n"
