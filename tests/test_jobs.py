@@ -1474,3 +1474,250 @@ def test_search_keeps_applyable_live_listings_and_drops_locked_ones(adzuna, monk
     assert "https://himalayas.app/companies/micro1/jobs/forward-deployed-engineer" not in links
     assert len(found) == 4
 
+
+WWR_CLOVER_USA_XML = """
+<item>
+  <title>Clover Health: Senior Software Engineer, Agentic AI</title>
+  <region>Anywhere in the World</region>
+  <category>Full-Stack Programming</category>
+  <guid>https://weworkremotely.com/remote-jobs/clover-health-senior-software-engineer-agentic-ai</guid>
+  <link>https://weworkremotely.com/remote-jobs/clover-health-senior-software-engineer-agentic-ai?utm_source=rss</link>
+  <description><![CDATA[<p><strong>Headquarters:</strong> Remote - USA</p><p>Build applied AI systems that retrieve relevant information, call tools, and help users complete work. Remote. Python RAG. Paid in USD.</p>]]></description>
+</item>
+"""
+WWR_CLOVER_CANADA_XML = """
+<item>
+  <title>Clover Health: Senior Software Developer, Agentic AI - Canada</title>
+  <region>Anywhere in the World</region>
+  <category>Full-Stack Programming</category>
+  <guid>https://weworkremotely.com/remote-jobs/clover-health-senior-software-developer-agentic-ai-canada</guid>
+  <link>https://weworkremotely.com/remote-jobs/clover-health-senior-software-developer-agentic-ai-canada?utm_source=rss</link>
+  <description><![CDATA[<p><strong>Headquarters:</strong> Remote - Canada</p><p>Build applied AI systems that retrieve relevant information, call tools, and help users complete work. Remote. Python RAG.</p>]]></description>
+</item>
+"""
+WWR_CLOVER_USA_PAGE = """
+<html><body>
+<p>Region Anywhere in the World</p>
+<script type="application/ld+json">
+{
+  "@type": "JobPosting",
+  "title": "Senior Software Engineer, Agentic AI",
+  "hiringOrganization": {"@type": "Organization", "name": "Clover Health", "address": "Remote - USA"},
+  "applicantLocationRequirements": [{"@type": "Country", "name": "BR"}, {"@type": "Country", "name": "US"}],
+  "description": "Build applied AI systems. Remote. Python RAG."
+}
+</script>
+<a href="https://job-boards.greenhouse.io/cloverhealth/jobs/8395037">Apply</a>
+</body></html>
+"""
+WWR_CLOVER_CANADA_PAGE = """
+<html><body>
+<p>Region Anywhere in the World</p>
+<script type="application/ld+json">
+{
+  "@type": "JobPosting",
+  "title": "Senior Software Developer, Agentic AI - Canada",
+  "hiringOrganization": {"@type": "Organization", "name": "Clover Health", "address": "Remote - Canada"},
+  "description": "Build applied AI systems. Remote. Python RAG."
+}
+</script>
+<a href="https://job-boards.greenhouse.io/cloverhealth/jobs/8399109">Apply</a>
+</body></html>
+"""
+WWR_WORLDWIDE_OFFICIAL_PAGE = """
+<html><body>
+<p>Region Anywhere in the World</p>
+<script type="application/ld+json">
+{"@type": "JobPosting", "title": "AI Engineer",
+ "hiringOrganization": {"@type": "Organization", "name": "Northwind", "address": "Remote"},
+ "description": "Remote worldwide AI Engineer. Python RAG."}
+</script>
+<a href="https://job-boards.greenhouse.io/northwind/jobs/4242">Apply</a>
+</body></html>
+"""
+GALAXIES_MEDIA = {
+    "title": "Senior Forward Deployed Engineer · Media Integrations",
+    "companyName": "Galaxies Labs",
+    "locationRestrictions": ["Brazil"],
+    "description": (
+        "<p>Senior Forward Deployed Engineer. Python APIs SQL. Contrato PJ, 100% remoto, "
+        "com o time espalhado pelo Brasil. Encontros presenciais do time em São Paulo, "
+        "a princípio duas vezes por ano. Google Ads Meta Ads.</p>"
+    ),
+    "applicationLink": "https://himalayas.app/companies/galaxies-labs/jobs/senior-forward-deployed-engineer-media-integrations",
+    "guid": "https://himalayas.app/companies/galaxies-labs/jobs/senior-forward-deployed-engineer-media-integrations",
+}
+DATABRICKS_FDE = {
+    "title": "Associate Forward Deployed Engineer (FDE)",
+    "companyName": "Databricks",
+    "locationRestrictions": ["Brazil"],
+    "description": (
+        "<p>Associate Forward Deployed Engineer. Remote - Brazil. 2+ years of experience. "
+        "Python JavaScript. You must have working rights in one of these countries to apply. Brazil</p>"
+    ),
+    "applicationLink": "https://himalayas.app/companies/databricks/jobs/associate-forward-deployed-engineer-fde",
+    "guid": "https://himalayas.app/companies/databricks/jobs/associate-forward-deployed-engineer-fde",
+}
+
+
+def test_clover_wwr_listings_locked_to_usa_or_canada_are_dropped():
+    usa = parse_wwr_item(_xml_item(WWR_CLOVER_USA_XML))
+    canada = parse_wwr_item(_xml_item(WWR_CLOVER_CANADA_XML))
+    worldwide = parse_wwr_item(_xml_item(WWR_WORLDWIDE_XML))
+
+    assert usa is not None
+    assert canada is not None
+    assert usa["location"] == "Anywhere in the World"
+    assert canada["location"] == "Anywhere in the World"
+    assert "remote - usa" in usa.get("area", "").casefold()
+    assert "remote - canada" in canada.get("area", "").casefold()
+    assert canada["title"].endswith("- Canada")
+    assert not fits_region(usa)
+    assert not fits_region(canada)
+    assert not is_match(usa, PROFILE)
+    assert not is_match(canada, PROFILE)
+    assert is_match(worldwide, PROFILE)
+
+
+def test_wwr_html_json_ld_lock_drops_when_rss_omits_headquarters(monkeypatch):
+    listing = parse_wwr_item(
+        _xml_item(
+            """
+<item>
+  <title>Clover Health: Senior Software Engineer, Agentic AI</title>
+  <region>Anywhere in the World</region>
+  <guid>https://weworkremotely.com/remote-jobs/clover-health-senior-software-engineer-agentic-ai</guid>
+  <description>Build applied AI systems. Remote worldwide. Python RAG. Paid in USD.</description>
+</item>
+"""
+        )
+    )
+    assert listing is not None
+    assert listing["location"] == "Anywhere in the World"
+    assert fits_region(listing)
+
+    monkeypatch.setattr(app.job_sources, "enrich_official", enrich_official)
+    monkeypatch.setattr(app.job_sources, "_read_wwr_page", lambda url: WWR_CLOVER_USA_PAGE)
+    monkeypatch.setattr(
+        app.job_sources,
+        "_json",
+        lambda url: {
+            "absolute_url": "https://job-boards.greenhouse.io/cloverhealth/jobs/8395037",
+            "content": "<p>Official remote Senior Software Engineer, Agentic AI. Applied AI. Python RAG. $176,900 USD.</p>",
+            "location": {"name": "Remote - USA"},
+        },
+    )
+
+    job = enrich_official(listing)
+    assert "greenhouse.io/cloverhealth/jobs/8395037" in job["link"]
+    assert job.get("location") == "Remote - USA" or "remote - usa" in job.get("requirements", "").casefold()
+    assert not fits_region(job)
+    assert not is_match(job, PROFILE)
+
+
+def test_wwr_follows_official_canada_posting_when_rss_stays_on_weworkremotely(monkeypatch):
+    listing = parse_wwr_item(_xml_item(WWR_CLOVER_CANADA_XML))
+    monkeypatch.setattr(app.job_sources, "enrich_official", enrich_official)
+    monkeypatch.setattr(app.job_sources, "_read_wwr_page", lambda url: WWR_CLOVER_CANADA_PAGE)
+    monkeypatch.setattr(
+        app.job_sources,
+        "_json",
+        lambda url: {
+            "absolute_url": "https://job-boards.greenhouse.io/cloverhealth/jobs/8399109",
+            "content": "<p>Official remote Senior Software Developer, Agentic AI. Applied AI. Python RAG.</p>",
+            "location": {"name": "Remote - Canada"},
+        },
+    )
+
+    job = enrich_official(listing)
+    assert job["link"] == "https://job-boards.greenhouse.io/cloverhealth/jobs/8399109"
+    assert job.get("location") == "Remote - Canada"
+    assert not fits_region(job)
+    assert not is_match(job, PROFILE)
+
+
+def test_true_worldwide_wwr_role_stays_when_official_posting_is_latam_or_brazil(monkeypatch):
+    listing = parse_wwr_item(_xml_item(WWR_WORLDWIDE_XML))
+    monkeypatch.setattr(app.job_sources, "enrich_official", enrich_official)
+    monkeypatch.setattr(app.job_sources, "_read_wwr_page", lambda url: WWR_WORLDWIDE_OFFICIAL_PAGE)
+
+    def fake_json(url):
+        return {
+            "absolute_url": "https://job-boards.greenhouse.io/northwind/jobs/4242",
+            "content": "<p>Official remote LATAM AI Engineer. Paid in USD. Python RAG.</p>",
+            "location": {"name": "LATAM Remote"},
+        }
+
+    monkeypatch.setattr(app.job_sources, "_json", fake_json)
+    latam = enrich_official(listing)
+    assert latam["location"] == "LATAM Remote"
+    assert fits_region(latam)
+    assert is_match(latam, PROFILE)
+
+    def brazil_json(url):
+        return {
+            "absolute_url": "https://job-boards.greenhouse.io/northwind/jobs/4242",
+            "content": "<p>Official remote AI Engineer. Remote - Brazil. Paid in USD. Python RAG.</p>",
+            "location": {"name": "Remote - Brazil"},
+        }
+
+    monkeypatch.setattr(app.job_sources, "_json", brazil_json)
+    brazil = enrich_official(listing)
+    assert brazil["location"] == "Remote - Brazil"
+    assert fits_region(brazil)
+    assert is_match(brazil, PROFILE)
+
+
+def test_keep_listings_he_can_apply_to_from_recife_after_wwr_lock_filter():
+    oowlish_full = parse_himalayas(OOWLISH_FULLSTACK)
+    oowlish_data = parse_himalayas(OOWLISH_DATA)
+    galaxies = parse_himalayas(GALAXIES_ACTIVATION)
+    media = parse_himalayas(GALAXIES_MEDIA)
+    databricks = parse_himalayas(DATABRICKS_FDE)
+    for job in (oowlish_full, oowlish_data, galaxies, media, databricks):
+        assert fits_region(job)
+        assert is_match(job, PROFILE)
+    assert "remote - brazil" in databricks["description"].casefold()
+    assert "100% remoto" in media["description"].casefold()
+
+
+def test_search_drops_clover_wwr_locks_and_keeps_applyable_roles(adzuna, monkeypatch):
+    monkeypatch.setattr(app.jobs, "_adzuna", lambda country, what: [])
+    monkeypatch.setattr(app.jobs, "_read_page", _unavailable_posting)
+    monkeypatch.setattr(
+        app.job_sources,
+        "fetch_wwr",
+        lambda profile: [
+            parse_wwr_item(_xml_item(WWR_CLOVER_USA_XML)),
+            parse_wwr_item(_xml_item(WWR_CLOVER_CANADA_XML)),
+            parse_wwr_item(_xml_item(WWR_WORLDWIDE_XML)),
+        ],
+    )
+    monkeypatch.setattr(
+        app.job_sources,
+        "fetch_himalayas",
+        lambda profile: [
+            parse_himalayas(OOWLISH_FULLSTACK),
+            parse_himalayas(OOWLISH_DATA),
+            parse_himalayas(GALAXIES_ACTIVATION),
+            parse_himalayas(GALAXIES_MEDIA),
+            parse_himalayas(DATABRICKS_FDE),
+            parse_himalayas(MICRO1_FDE),
+        ],
+    )
+
+    found = search_jobs(PROFILE)
+    links = [job["link"] for job in found]
+    titles = [job["title"] for job in found]
+    assert "Senior Software Engineer, Agentic AI" not in titles
+    assert "Senior Software Developer, Agentic AI - Canada" not in titles
+    assert "https://weworkremotely.com/remote-jobs/clover-health-senior-software-engineer-agentic-ai" not in links
+    assert "https://weworkremotely.com/remote-jobs/clover-health-senior-software-developer-agentic-ai-canada" not in links
+    assert "https://weworkremotely.com/remote-jobs/northwind-ai-engineer" in links
+    assert "https://himalayas.app/companies/oowlish-technology/jobs/senior-forward-deployed-engineer-full-stack-ai" in links
+    assert "https://himalayas.app/companies/oowlish-technology/jobs/senior-forward-deployed-engineer-data-engineering-ai" in links
+    assert "https://himalayas.app/companies/galaxies-labs/jobs/senior-forward-deployed-engineer-activation" in links
+    assert "https://himalayas.app/companies/galaxies-labs/jobs/senior-forward-deployed-engineer-media-integrations" in links
+    assert "https://himalayas.app/companies/databricks/jobs/associate-forward-deployed-engineer-fde" in links
+    assert "https://himalayas.app/companies/micro1/jobs/forward-deployed-engineer" not in links
+

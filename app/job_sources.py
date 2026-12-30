@@ -43,6 +43,19 @@ _ASHBY = re.compile(
 )
 _HEADERS = {"User-Agent": "Centi/1.0", "Accept": "application/json, application/rss+xml, application/xml, text/xml, */*"}
 _DC_CREATOR = "{http://purl.org/dc/elements/1.1/}creator"
+_WWR_HOST = re.compile(r"(^|\.)weworkremotely\.com$", re.I)
+_WWR_HEADQUARTERS = re.compile(r"Headquarters:\s*</strong>\s*([^<]+)", re.I)
+_WWR_JSON_ADDRESS = re.compile(
+    r'"hiringOrganization"\s*:\s*\{[^{}]*?"address"\s*:\s*"([^"]+)"',
+    re.I | re.S,
+)
+_WWR_PAGE_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+}
 
 
 class SourceError(RuntimeError):
@@ -347,6 +360,15 @@ def _wwr_worldwide(region: str) -> bool:
     return bool(_WORLDWIDE_WWR.search(text))
 
 
+def _wwr_headquarters(raw_description: str) -> str:
+    match = _WWR_HEADQUARTERS.search(raw_description or "")
+    if match:
+        return unescape(match.group(1)).strip()
+    plain = _plain(raw_description)
+    match = re.search(r"Headquarters:\s*(Remote\s*[-–,]\s*[^.]{1,80}|[^.]{1,80})", plain, re.I)
+    return match.group(1).strip() if match else ""
+
+
 def parse_wwr_item(item: ET.Element) -> Optional[dict[str, str]]:
     region = (item.findtext("region") or "").strip()
     if not _wwr_worldwide(region):
@@ -356,19 +378,23 @@ def parse_wwr_item(item: ET.Element) -> Optional[dict[str, str]]:
     if ": " in raw_title:
         company, title = raw_title.split(": ", 1)
     link = (item.findtext("guid") or item.findtext("link") or "").strip()
-    description = _plain(item.findtext("description") or "")
+    raw_description = item.findtext("description") or ""
+    description = _plain(raw_description)
     category = (item.findtext("category") or "").strip()
     if category:
         description = f"{description} {category}".strip()
+    headquarters = _wwr_headquarters(raw_description)
+    area = headquarters or region
+    requirements = headquarters or region
     return _listing(
         job_id=f"wwr:{link}" if link else "",
         title=title,
         company=company,
         location=region,
-        area=region,
+        area=area,
         link=link,
         description=f"{description} {region}".strip(),
-        requirements=region,
+        requirements=requirements,
     )
 
 
@@ -402,7 +428,7 @@ def fetch_wwr(profile: dict[str, Any]) -> list[dict[str, str]]:
 
 
 def official_url(job: dict[str, str]) -> str:
-    blob = " ".join(job.get(key, "") for key in ("link", "description", "posting"))
+    blob = " ".join(job.get(key, "") for key in ("link", "description", "posting", "page"))
     match = _ATS_URL.search(blob)
     if match:
         return match.group(0).rstrip(").,]")
@@ -411,6 +437,53 @@ def official_url(job: dict[str, str]) -> str:
     if host.endswith(("greenhouse.io", "lever.co", "ashbyhq.com")):
         return link
     return ""
+
+
+def _wwr_listing(job: dict[str, str]) -> bool:
+    return bool(_WWR_HOST.search(_host(job.get("link", ""))))
+
+
+def _read_wwr_page(url: str) -> str:
+    request = Request(url, headers=_WWR_PAGE_HEADERS)
+    try:
+        with urlopen(request, timeout=FEED_TIMEOUT) as response:
+            return response.read(POSTING_MAX_BYTES).decode("utf-8", "replace")
+    except Exception:
+        return _read(url, "text/html").decode("utf-8", "replace")
+
+
+def _wwr_json_address(page: str) -> str:
+    match = _WWR_JSON_ADDRESS.search(page or "")
+    return match.group(1).strip() if match else ""
+
+
+def _follow_wwr_page(job: dict[str, str]) -> dict[str, str]:
+    """Read the WWR HTML for JSON-LD address and an official ATS URL."""
+    link = (job.get("link") or "").strip()
+    if not link or not _wwr_listing(job):
+        return job
+    try:
+        page = _read_wwr_page(link)
+    except Exception as error:
+        log_error(f"We Work Remotely page fetch failed: {error}")
+        return job
+    enriched = dict(job)
+    text = _plain(page)
+    if text:
+        enriched["page"] = text
+    address = _wwr_json_address(page)
+    if address:
+        enriched["area"] = address
+        if not enriched.get("requirements") or enriched.get("requirements") == enriched.get("location"):
+            enriched["requirements"] = address
+        elif "anywhere" in enriched.get("requirements", "").casefold():
+            enriched["requirements"] = address
+    ats = official_url({**enriched, "page": page, "description": f"{enriched.get('description', '')} {page}"})
+    if ats:
+        enriched["page"] = f"{enriched.get('page', '')} {ats}".strip()
+        if ats not in enriched.get("description", ""):
+            enriched["description"] = f"{enriched.get('description', '')} {ats}".strip()
+    return enriched
 
 
 def _greenhouse_api(url: str) -> str:
@@ -447,13 +520,17 @@ def _apply_official(job: dict[str, str], *, link: str, text: str, location: str 
         enriched["posting"] = text
         if len(text) > len(enriched.get("description", "")):
             enriched["description"] = text
-    if location and not enriched.get("location"):
+    if location:
         enriched["location"] = location
+        enriched["area"] = location
+        enriched["requirements"] = location
     return enriched
 
 
 def enrich_official(job: dict[str, str]) -> dict[str, str]:
     """Prefer the official Greenhouse, Lever, or Ashby posting when a listing points there."""
+    if _wwr_listing(job) and not official_url(job):
+        job = _follow_wwr_page(job)
     url = official_url(job)
     if not url:
         return job

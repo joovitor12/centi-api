@@ -179,6 +179,22 @@ _CITIZENSHIP_OR_CLEARANCE = re.compile(
     r"\bts/?sci\b",
     re.I,
 )
+_TITLE_COUNTRY_LOCK = re.compile(
+    r"[-–—]\s*(canada|usa|u\.s\.a?|united states|uk|united kingdom)\s*$",
+    re.I,
+)
+_REMOTE_COUNTRY_LOCK = re.compile(
+    r"\bremote\s*[-–,]\s*(?:usa|u\.s\.a?|us|united states|canada|uk|united kingdom)\b|"
+    r"\b(?:usa|united states|canada|uk|united kingdom)\s*,\s*remote\b|"
+    r"\bremote\s*,\s*(?:us|usa|u\.s\.|united states|canada)\b|"
+    r"\bremote within (?:canada or united states|(?:the )?(?:united states|usa|canada|us))\b",
+    re.I,
+)
+_WWR_HOST = re.compile(r"(^|\.)weworkremotely\.com$", re.I)
+_WWR_JSON_ADDRESS = re.compile(
+    r'"hiringOrganization"\s*:\s*\{[^{}]*?"address"\s*:\s*"([^"]+)"',
+    re.I | re.S,
+)
 _HYBRID_OR_ONSITE = re.compile(
     r"\b(hybrid|h[ií]brido|partly from home|partly at the office|"
     r"days onsite|days on-site|onsite weekly|on-site weekly)\b",
@@ -598,6 +614,19 @@ def _job_posting_offices(page: str) -> str:
     return " ".join(names)
 
 
+def _wwr_json_address(page: str) -> str:
+    """WWR JSON-LD hiringOrganization.address, even when the JSON is not strict."""
+    match = _WWR_JSON_ADDRESS.search(page or "")
+    return match.group(1).strip() if match else ""
+
+
+def _is_wwr_url(url: str) -> bool:
+    host = ""
+    if "://" in (url or ""):
+        host = url.split("://", 1)[1].split("/", 1)[0].split(":", 1)[0].lower()
+    return bool(_WWR_HOST.search(host))
+
+
 def _usable_posting(text: str) -> bool:
     lowered = text.casefold()
     if len(text) < 40:
@@ -665,8 +694,16 @@ def with_full_posting(job: dict[str, str]) -> dict[str, str]:
     page_text = " ".join(_plain_text(page) for page in pages if page)
     if page_text:
         enriched["page"] = page_text
+    wwr_page = _is_wwr_url(job.get("link", ""))
+    wwr_address = " ".join(part for part in (_wwr_json_address(page) for page in pages) if part)
+    if wwr_address:
+        enriched["area"] = wwr_address
+        if _REMOTE_COUNTRY_LOCK.search(wwr_address) and not _BRAZIL_PLACE.search(wwr_address):
+            enriched["requirements"] = wwr_address
     requirements = " ".join(part for part in (_job_posting_requirements(page) for page in pages) if part)
-    if requirements:
+    if requirements and not wwr_page:
+        enriched["requirements"] = requirements
+    elif requirements and not enriched.get("requirements"):
         enriched["requirements"] = requirements
     offices = " ".join(part for part in (_job_posting_offices(page) for page in pages) if part)
     if offices:
@@ -769,6 +806,28 @@ def _residence_excludes_brazil(text: str) -> bool:
     return False
 
 
+def _country_lock_excludes_brazil(job: dict[str, str]) -> bool:
+    """Drop Remote - USA / Remote - Canada and a title ending in - Canada.
+
+    A We Work Remotely `Anywhere in the World` label does not override those
+    locks. Official Brazil, LATAM, or worldwide locations still stay.
+    """
+    title = job.get("title", "")
+    if _TITLE_COUNTRY_LOCK.search(title) and not _BRAZIL_PLACE.search(title):
+        return True
+    listed = " ".join(job.get(key, "") for key in ("location", "area", "requirements"))
+    if _REMOTE_COUNTRY_LOCK.search(listed) and not _BRAZIL_PLACE.search(listed):
+        return True
+    rest = " ".join(job.get(key, "") for key in ("title", "description", "posting", "page"))
+    if not _REMOTE_COUNTRY_LOCK.search(rest):
+        return False
+    if _BRAZIL_PLACE.search(listed):
+        return False
+    if _OPEN_REGION.search(listed) and re.search(r"\blatam\b", listed, re.I):
+        return False
+    return True
+
+
 def _hybrid_excludes_recife(job: dict[str, str]) -> bool:
     """Drop hybrid or office roles whose cities do not include Recife.
 
@@ -796,7 +855,10 @@ def fits_region(job: dict[str, str]) -> bool:
     citizenship or TS/SCI, a Brazil city-locked role, or BRL-only pay.
     A US location label alone is not a lock. Empty Himalayas restrictions
     do not override a lock in the posting body. Adzuna country-picker
-    chrome that mentions Brazil is not an open region.
+    chrome that mentions Brazil is not an open region. We Work Remotely
+    `Anywhere in the World` is not enough when the title, WWR page,
+    JSON-LD address, or official posting locks the role to USA, Canada,
+    or another country that excludes Brazil.
     """
     job_text = _job_text(job)
     page = job.get("page", "")
@@ -809,10 +871,15 @@ def fits_region(job: dict[str, str]) -> bool:
         return False
     if _residence_excludes_brazil(lock_text):
         return False
+    if _country_lock_excludes_brazil(job):
+        return False
     if _hybrid_excludes_recife(job):
         return False
     open_to_him = bool(_OPEN_REGION.search(job_text) or _BRAZIL_PLACE.search(job_text))
-    if _place_locked(job.get("requirements", "")) and not open_to_him:
+    requirements = job.get("requirements", "")
+    if _place_locked(requirements) and not open_to_him:
+        return False
+    if _place_locked(requirements) and _REMOTE_COUNTRY_LOCK.search(requirements) and not _BRAZIL_PLACE.search(requirements):
         return False
     if _brl_only(job) or _brazil_city_locked(job):
         return False
@@ -916,9 +983,10 @@ def _rank_prompt(profile: dict[str, Any], jobs: list[dict[str, str]]) -> str:
         "Use only the listings and the profile. Do not invent jobs. "
         f"Drop listings whose required experience is clearly above {candidate_years(profile)} years. "
         "Drop listings he cannot apply to from Recife: a region-unavailable page, an explicit country lock such as US-only, "
-        "a residence lock whose countries exclude Brazil, applicant location requirements that exclude Brazil, "
+        "Remote - USA, Remote - Canada, a title ending in - Canada, a residence lock whose countries exclude Brazil, "
+        "applicant location requirements that exclude Brazil, "
         "US work authorization, U.S. citizenship or TS/SCI, a hybrid office list that excludes Recife, "
-        "a Brazil city-locked role, or BRL-only pay. "
+        "a Brazil city-locked role, or BRL-only pay. We Work Remotely Anywhere in the World is not enough when the official posting is country-locked. "
         "Keep remote worldwide, LATAM, and remote USD roles he can apply to from Recife. "
         'Reply with JSON only, shaped as {"ids": ["...", ...]}: ids are listing ids from best match to worst, '
         "including only listings that fit the profile.\n\n"
