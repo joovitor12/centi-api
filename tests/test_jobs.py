@@ -220,6 +220,80 @@ US_ONLY_POSTING = """
 </script>
 </body></html>
 """
+ADZUNA_US_REQUIREMENTS_PAGE = """
+<html><body>
+<h1>Senior Palantir Foundry AIP Forward Deployed Engineer</h1>
+<p>REMOTE. This opportunity is 100% remote but must support EST.</p>
+<footer>Country selection Australia Austria Belgium Brazil Canada France Germany India Italy Mexico</footer>
+<script type="application/ld+json">
+{"@type": "JobPosting", "title": "Senior Palantir Foundry AIP Forward Deployed Engineer",
+ "jobLocationType": "TELECOMMUTE",
+ "applicantLocationRequirements": {"@type": "Country", "name": "US"},
+ "jobLocation": {"@type": "Place", "address": {"@type": "PostalAddress", "addressCountry": "US"}},
+ "description": "<p>Senior Palantir Foundry AIP Forward Deployed Engineer REMOTE. 100% remote but must support EST.</p>"}
+</script>
+</body></html>
+"""
+ITBMS_US_REQUIREMENTS_PAGE = """
+<html><body>
+<h1>Forward Deployed Software Engineer (Plantir Foundry)</h1>
+<p>Work Type: Remote</p>
+<footer>Country selection Australia Austria Belgium Brazil Canada</footer>
+<script type="application/ld+json">
+{"@type": "JobPosting", "title": "Forward Deployed Software Engineer (Plantir Foundry)",
+ "applicantLocationRequirements": {"@type": "Country", "name": "US"},
+ "description": "<p>Role: Forward Deployed Engineer. Work Type: Remote. 3+ years of hands-on Palantir Foundry delivery.</p>"}
+</script>
+</body></html>
+"""
+ADVANTRA_US = {
+    "id": "6025606703",
+    "title": "Senior Palantir Foundry AIP Forward Deployed Engineer",
+    "company": {"display_name": "Advantra Consulting Group"},
+    "location": {"display_name": "US", "area": ["US"]},
+    "description": "Senior Palantir Foundry AIP Forward Deployed Engineer REMOTE This opportunity is 100% remote but must support EST.",
+    "redirect_url": "https://www.adzuna.com/land/ad/6025606703?utm_medium=api&utm_source=api",
+}
+ITBMS_US = {
+    "id": "6024584187",
+    "title": "Forward Deployed Engineer (Plantir Foundry)",
+    "company": {"display_name": "ITBMS Inc."},
+    "location": {"display_name": "US", "area": ["US"]},
+    "description": "Role: Forward Deployed Engineer. Work Type: Remote. Palantir Foundry.",
+    "redirect_url": "https://www.adzuna.com/land/ad/6024584187?utm_medium=api&utm_source=api",
+}
+SAO_PAULO_BRL = {
+    "id": "22",
+    "title": "AI Engineer",
+    "company": {"display_name": "Unknown company"},
+    "location": {"display_name": "São Paulo, Estado de São Paulo", "area": ["Brasil", "São Paulo"]},
+    "description": "AI Engineer on-site in São Paulo. Salary R$ 12.000. Python.",
+    "redirect_url": "https://example.com/jobs/22",
+}
+SAO_PAULO_REMOTE_BRL = {
+    "id": "23",
+    "title": "AI Engineer",
+    "company": {"display_name": "Local Co"},
+    "location": {"display_name": "São Paulo, São Paulo", "area": ["Brasil", "São Paulo"]},
+    "description": "Remote AI Engineer. Paid in BRL. Python RAG.",
+    "redirect_url": "https://example.com/jobs/23",
+}
+SAO_PAULO_REMOTE_USD = {
+    "id": "24",
+    "title": "AI Engineer",
+    "company": {"display_name": "Unknown company"},
+    "location": {"display_name": "São Paulo, São Paulo", "area": ["Brasil", "São Paulo"]},
+    "description": "AI Engineer - REMOTE. Payrate: 80 - 100 / hr. Python RAG. Remote LATAM.",
+    "redirect_url": "https://example.com/jobs/24",
+}
+US_WORK_AUTH = {
+    "id": "25",
+    "title": "Forward Deployed Engineer",
+    "company": {"display_name": "Northwind"},
+    "location": {"display_name": "US", "area": ["US"]},
+    "description": "Remote Forward Deployed Engineer. US work authorization required.",
+    "redirect_url": "https://example.com/jobs/25",
+}
 
 
 def _unavailable_posting(url):
@@ -751,3 +825,71 @@ def test_ranking_fallback_drops_region_locked_listings(monkeypatch):
     jobs = [parse_listing(US_ONLY_LOCK), parse_listing(REMOTE_USD_US), parse_listing(REMOTE_FDE), parse_listing(REMOTE_AI)]
     ranked = rank_jobs(jobs, PROFILE)
     assert [job["id"] for job in ranked] == ["1", "2", "19"]
+
+
+def test_adzuna_us_applicant_requirements_drop_even_when_the_page_lists_brazil(monkeypatch):
+    monkeypatch.setattr(app.jobs, "_read_page", lambda url: ADZUNA_US_REQUIREMENTS_PAGE)
+    job = with_full_posting(parse_listing(ADVANTRA_US))
+    assert job.get("requirements", "").casefold().startswith("us")
+    assert "brazil" in job.get("page", "").casefold()
+    assert not fits_region(job)
+    assert not is_match(job, PROFILE)
+
+    monkeypatch.setattr(app.jobs, "_read_page", lambda url: ITBMS_US_REQUIREMENTS_PAGE)
+    other = with_full_posting(parse_listing(ITBMS_US))
+    assert "us" in other.get("requirements", "").casefold()
+    assert not fits_region(other)
+    assert not is_match(other, PROFILE)
+
+
+def test_us_work_authorization_listings_are_dropped():
+    assert not fits_region(parse_listing(US_WORK_AUTH))
+    assert not is_match(parse_listing(US_WORK_AUTH), PROFILE)
+
+
+def test_brazil_city_locked_and_brl_only_listings_are_dropped():
+    city_locked = parse_listing(SAO_PAULO_BRL)
+    brl_remote = parse_listing(SAO_PAULO_REMOTE_BRL)
+    remote_usd = parse_listing(SAO_PAULO_REMOTE_USD)
+    latam = parse_listing(LATAM_USD)
+    worldwide = parse_listing(WORLDWIDE_USD)
+
+    assert not fits_region(city_locked)
+    assert not is_match(city_locked, PROFILE)
+    assert not fits_region(brl_remote)
+    assert not is_match(brl_remote, PROFILE)
+    assert fits_region(remote_usd)
+    assert is_match(remote_usd, PROFILE)
+    assert fits_region(latam)
+    assert fits_region(worldwide)
+    assert is_match(latam, PROFILE)
+    assert is_match(worldwide, PROFILE)
+
+
+def test_search_drops_us_applicant_requirement_pages_and_keeps_remote_usd(adzuna, monkeypatch):
+    listings = {
+        ("br", "AI Engineer"): [LATAM_USD, SAO_PAULO_REMOTE_USD, SAO_PAULO_REMOTE_BRL],
+        ("br", "Forward Deployed Engineer"): [WORLDWIDE_USD],
+        ("us", "AI Engineer"): [REMOTE_USD_US],
+        ("us", "Forward Deployed Engineer"): [ADVANTRA_US, ITBMS_US],
+    }
+
+    def read_page(url):
+        if "6025606703" in url:
+            return ADZUNA_US_REQUIREMENTS_PAGE
+        if "6024584187" in url:
+            return ITBMS_US_REQUIREMENTS_PAGE
+        raise OSError("posting unavailable")
+
+    monkeypatch.setattr(app.jobs, "_adzuna", lambda country, what: listings[(country, what)])
+    monkeypatch.setattr(app.jobs, "_read_page", read_page)
+
+    found = search_jobs(PROFILE)
+    ids = [job["id"] for job in found]
+    assert "15" in ids
+    assert "18" in ids
+    assert "19" in ids
+    assert "24" in ids
+    assert "23" not in ids
+    assert "6025606703" not in ids
+    assert "6024584187" not in ids
