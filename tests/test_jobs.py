@@ -1,9 +1,19 @@
 import json
+import xml.etree.ElementTree as ET
 
 import pytest
 
 import app.jobs
+import app.job_sources
 from app.delivery import deliver
+from app.job_sources import (
+    enrich_official,
+    parse_getonboard,
+    parse_himalayas,
+    parse_remotive_item,
+    parse_remotive_job,
+    parse_wwr_item,
+)
 from app.jobs import (
     CANDIDATE_YEARS,
     DEFAULT_PROFILE,
@@ -300,6 +310,15 @@ def _unavailable_posting(url):
     raise OSError("posting unavailable")
 
 
+@pytest.fixture(autouse=True)
+def no_extra_job_sources(monkeypatch):
+    monkeypatch.setattr(app.job_sources, "fetch_getonboard", lambda profile: [])
+    monkeypatch.setattr(app.job_sources, "fetch_remotive", lambda profile: [])
+    monkeypatch.setattr(app.job_sources, "fetch_himalayas", lambda profile: [])
+    monkeypatch.setattr(app.job_sources, "fetch_wwr", lambda profile: [])
+    monkeypatch.setattr(app.job_sources, "enrich_official", lambda job: job)
+
+
 @pytest.fixture
 def adzuna(monkeypatch):
     monkeypatch.setenv("ADZUNA_APP_ID", "id")
@@ -545,7 +564,14 @@ def test_a_failed_search_is_retried_later(sender, adzuna, monkeypatch):
             return reply
         return []
 
+    def down(profile):
+        raise app.job_sources.SourceError("source down")
+
     monkeypatch.setattr(app.jobs, "_adzuna", fetch)
+    monkeypatch.setattr(app.job_sources, "fetch_getonboard", down)
+    monkeypatch.setattr(app.job_sources, "fetch_remotive", down)
+    monkeypatch.setattr(app.job_sources, "fetch_himalayas", down)
+    monkeypatch.setattr(app.job_sources, "fetch_wwr", down)
     deliver([job_nudges], at(12, 8, 0), sender)
     assert sender.sent == []
     deliver([job_nudges], at(12, 8, 1), sender)
@@ -893,3 +919,266 @@ def test_search_drops_us_applicant_requirement_pages_and_keeps_remote_usd(adzuna
     assert "23" not in ids
     assert "6025606703" not in ids
     assert "6024584187" not in ids
+
+
+GOB_LATAM_USD = {
+    "id": "ai-engineer-northwind-remote",
+    "attributes": {
+        "title": "AI Engineer",
+        "remote": True,
+        "remote_modality": "fully_remote",
+        "countries": ["Remote"],
+        "min_salary": 4000,
+        "max_salary": 6000,
+        "description": "<p>Fully remote LATAM. Paid in USD. Python RAG and LangGraph.</p>",
+        "functions": "<p>Ship production agents.</p>",
+        "company": {"data": {"id": 1, "type": "company", "attributes": {"name": "Northwind"}}},
+    },
+    "links": {"public_url": "https://www.getonbrd.com/jobs/ai-engineer-northwind-remote"},
+}
+GOB_BRL = {
+    "id": "ai-engineer-local-sao-paulo",
+    "attributes": {
+        "title": "AI Engineer",
+        "remote": True,
+        "remote_modality": "remote_local",
+        "countries": ["Brasil"],
+        "description": "<p>Remote AI Engineer. Paid in BRL. Python RAG. São Paulo.</p>",
+        "company": {"data": {"attributes": {"name": "Local Co"}}},
+    },
+    "links": {"public_url": "https://www.getonbrd.com/jobs/ai-engineer-local-sao-paulo"},
+}
+REMOTIVE_LATAM_XML = """
+<item>
+  <title>Forward Deployed Engineer</title>
+  <jobId>9001</jobId>
+  <company>Contoso</company>
+  <location>LATAM</location>
+  <link>https://remotive.com/remote-jobs/software-development/forward-deployed-engineer-9001</link>
+  <description>Remote LATAM Forward Deployed Engineer. Paid in USD. Python.</description>
+</item>
+"""
+REMOTIVE_US_XML = """
+<item>
+  <title>AI Engineer</title>
+  <jobId>9002</jobId>
+  <company>Fabrikam</company>
+  <location>USA</location>
+  <link>https://remotive.com/remote-jobs/software-development/ai-engineer-9002</link>
+  <description>Remote AI Engineer. Python RAG.</description>
+</item>
+"""
+HIMALAYAS_WORLDWIDE = {
+    "title": "AI Engineer",
+    "companyName": "Northwind",
+    "locationRestrictions": [],
+    "currency": "USD",
+    "minSalary": 80000,
+    "maxSalary": 110000,
+    "salaryPeriod": "year",
+    "description": "<p>Remote worldwide AI Engineer. Python RAG.</p>",
+    "applicationLink": "https://himalayas.app/companies/northwind/jobs/ai-engineer",
+    "guid": "https://himalayas.app/companies/northwind/jobs/ai-engineer",
+}
+HIMALAYAS_US = {
+    "title": "Forward Deployed Engineer",
+    "companyName": "Cyma Systems Inc",
+    "locationRestrictions": ["United States"],
+    "currency": "USD",
+    "description": "<p>Remote Forward Deployed Engineer. Python.</p>",
+    "applicationLink": "https://himalayas.app/companies/cyma/jobs/fde",
+    "guid": "https://himalayas.app/companies/cyma/jobs/fde",
+}
+WWR_WORLDWIDE_XML = """
+<item>
+  <title>Northwind: AI Engineer</title>
+  <region>Anywhere in the World</region>
+  <category>Back-End Programming</category>
+  <guid>https://weworkremotely.com/remote-jobs/northwind-ai-engineer</guid>
+  <link>https://weworkremotely.com/remote-jobs/northwind-ai-engineer?utm_source=rss</link>
+  <description>Remote worldwide AI Engineer. Paid in USD. Python RAG.</description>
+</item>
+"""
+WWR_US_XML = """
+<item>
+  <title>Fabrikam: AI Engineer</title>
+  <region>USA Only</region>
+  <category>Back-End Programming</category>
+  <guid>https://weworkremotely.com/remote-jobs/fabrikam-ai-engineer</guid>
+  <link>https://weworkremotely.com/remote-jobs/fabrikam-ai-engineer</link>
+  <description>Remote AI Engineer. Python RAG.</description>
+</item>
+"""
+OFFICIAL_GREENHOUSE = "https://boards.greenhouse.io/northwind/jobs/4242"
+
+
+def _xml_item(raw: str) -> ET.Element:
+    return ET.fromstring(raw)
+
+
+def test_get_on_board_keeps_latam_usd_and_drops_brl_only():
+    latam = parse_getonboard(GOB_LATAM_USD)
+    brl = parse_getonboard(GOB_BRL)
+    assert is_match(latam, PROFILE)
+    assert "usd" in latam["description"].casefold()
+    assert not fits_region(brl)
+    assert not is_match(brl, PROFILE)
+
+
+def test_remotive_keeps_latam_usd_and_drops_us_only():
+    latam = parse_remotive_item(_xml_item(REMOTIVE_LATAM_XML))
+    us_only = parse_remotive_item(_xml_item(REMOTIVE_US_XML))
+    api_us = parse_remotive_job(
+        {
+            "id": 9002,
+            "title": "AI Engineer",
+            "company_name": "Fabrikam",
+            "candidate_required_location": "USA",
+            "url": "https://remotive.com/remote-jobs/software-development/ai-engineer-9002",
+            "description": "Remote AI Engineer. Python RAG.",
+        }
+    )
+    assert is_match(latam, PROFILE)
+    assert not fits_region(us_only)
+    assert not is_match(us_only, PROFILE)
+    assert not is_match(api_us, PROFILE)
+
+
+def test_himalayas_keeps_worldwide_usd_and_drops_us_hiring_countries():
+    worldwide = parse_himalayas(HIMALAYAS_WORLDWIDE)
+    us_only = parse_himalayas(HIMALAYAS_US)
+    assert worldwide["location"] == "Worldwide"
+    assert is_match(worldwide, PROFILE)
+    assert not fits_region(us_only)
+    assert not is_match(us_only, PROFILE)
+
+
+def test_we_work_remotely_keeps_worldwide_and_drops_us_only():
+    worldwide = parse_wwr_item(_xml_item(WWR_WORLDWIDE_XML))
+    assert worldwide is not None
+    assert is_match(worldwide, PROFILE)
+    assert parse_wwr_item(_xml_item(WWR_US_XML)) is None
+
+
+def test_official_greenhouse_posting_is_preferred(monkeypatch):
+    listing = parse_getonboard(
+        {
+            **GOB_LATAM_USD,
+            "attributes": {
+                **GOB_LATAM_USD["attributes"],
+                "description": f"<p>Remote LATAM AI Engineer. Paid in USD. Apply at {OFFICIAL_GREENHOUSE}</p>",
+            },
+        }
+    )
+
+    def fake_json(url):
+        assert "boards-api.greenhouse.io/v1/boards/northwind/jobs/4242" in url
+        return {
+            "absolute_url": OFFICIAL_GREENHOUSE,
+            "content": "<p>Official remote LATAM AI Engineer posting. Paid in USD. Python RAG.</p>",
+            "location": {"name": "LATAM Remote"},
+        }
+
+    monkeypatch.setattr(app.job_sources, "enrich_official", enrich_official)
+    monkeypatch.setattr(app.job_sources, "_json", fake_json)
+    job = enrich_official(listing)
+    assert job["link"] == OFFICIAL_GREENHOUSE
+    assert "official remote latam" in job.get("posting", "").casefold()
+    assert is_match(job, PROFILE)
+
+
+def test_search_dedupes_the_same_job_across_sources(adzuna, monkeypatch):
+    gob = parse_getonboard(
+        {
+            **GOB_LATAM_USD,
+            "links": {"public_url": "https://example.com/jobs/1"},
+        }
+    )
+    remotive = parse_remotive_item(_xml_item(REMOTIVE_LATAM_XML))
+    listings = {
+        ("br", "AI Engineer"): [REMOTE_AI],
+        ("br", "Forward Deployed Engineer"): [REMOTE_FDE],
+        ("us", "AI Engineer"): [],
+        ("us", "Forward Deployed Engineer"): [],
+    }
+    monkeypatch.setattr(app.jobs, "_adzuna", lambda country, what: listings[(country, what)])
+    monkeypatch.setattr(app.job_sources, "fetch_getonboard", lambda profile: [gob])
+    monkeypatch.setattr(app.job_sources, "fetch_remotive", lambda profile: [remotive])
+    monkeypatch.setattr(app.jobs, "complete", lambda prompt, max_tokens: "sorry")
+
+    found = search_jobs(PROFILE)
+    links = [job["link"] for job in found]
+    ids = [job["id"] for job in found]
+    assert links.count("https://example.com/jobs/1") == 1
+    assert "1" in ids
+    assert "getonbrd:ai-engineer-northwind-remote" not in ids
+    assert "remotive:9001" in ids
+    assert links.count("https://remotive.com/remote-jobs/software-development/forward-deployed-engineer-9001") == 1
+
+
+def test_search_prefers_the_official_url_when_an_aggregator_lists_the_same_job(adzuna, monkeypatch):
+    aggregator = parse_listing(REMOTE_AI)
+    official = parse_getonboard(GOB_LATAM_USD)
+    official["link"] = OFFICIAL_GREENHOUSE
+    aggregator["link"] = OFFICIAL_GREENHOUSE
+    listings = {
+        ("br", "AI Engineer"): [{**REMOTE_AI, "redirect_url": "https://www.getonbrd.com/jobs/ai-engineer-northwind-remote"}],
+        ("br", "Forward Deployed Engineer"): [],
+        ("us", "AI Engineer"): [],
+        ("us", "Forward Deployed Engineer"): [],
+    }
+
+    def enrich(job):
+        if "getonbrd.com" in job.get("link", "") or job.get("id") == "1":
+            upgraded = dict(job)
+            upgraded["link"] = OFFICIAL_GREENHOUSE
+            upgraded["posting"] = "Remote LATAM AI Engineer. Paid in USD. Python RAG."
+            return upgraded
+        return job
+
+    monkeypatch.setattr(app.jobs, "_adzuna", lambda country, what: listings[(country, what)])
+    monkeypatch.setattr(app.job_sources, "fetch_getonboard", lambda profile: [parse_getonboard(GOB_LATAM_USD)])
+    monkeypatch.setattr(app.job_sources, "enrich_official", enrich)
+
+    found = search_jobs(PROFILE)
+    assert len(found) == 1
+    assert found[0]["link"] == OFFICIAL_GREENHOUSE
+    assert found[0]["id"] == "1"
+
+
+def test_a_failed_extra_source_does_not_block_the_digest(sender, adzuna, monkeypatch):
+    def down(profile):
+        raise app.job_sources.SourceError("himalayas down")
+
+    monkeypatch.setattr(app.job_sources, "fetch_himalayas", down)
+    monkeypatch.setattr(
+        app.job_sources,
+        "fetch_remotive",
+        lambda profile: [parse_remotive_item(_xml_item(REMOTIVE_LATAM_XML))],
+    )
+    monkeypatch.setattr(app.jobs, "complete", lambda prompt, max_tokens: "sorry")
+
+    deliver([job_nudges], at(12, 8, 0), sender)
+
+    text = sender.texts[0]
+    assert "Senior AI Engineer" in text
+    assert "Forward Deployed Engineer" in text
+    assert "https://remotive.com/remote-jobs/software-development/forward-deployed-engineer-9001" in text
+    assert "apply now" not in text.casefold()
+
+
+def test_adzuna_can_fail_when_another_source_still_returns_jobs(sender, adzuna, monkeypatch):
+    monkeypatch.setattr(app.jobs, "_adzuna", lambda country, what: (_ for _ in ()).throw(app.jobs.JobsError("adzuna down")))
+    monkeypatch.setattr(
+        app.job_sources,
+        "fetch_himalayas",
+        lambda profile: [parse_himalayas(HIMALAYAS_WORLDWIDE)],
+    )
+    monkeypatch.setattr(app.jobs, "complete", lambda prompt, max_tokens: "sorry")
+
+    deliver([job_nudges], at(12, 8, 0), sender)
+
+    assert len(sender.sent) == 1
+    assert "AI Engineer" in sender.texts[0]
+    assert "https://himalayas.app/companies/northwind/jobs/ai-engineer" in sender.texts[0]
+

@@ -34,7 +34,7 @@ A **Nudge** summarizing the last day's inbox mail, leaving out promotions and so
 _Avoid_: digest, mail digest
 
 **Job digest**:
-A **Nudge** listing remote AI Engineer and Forward Deployed Engineer jobs, ranked against the stored matching profile. It lists links only and does not apply. A listing already posted in a Job digest is not posted again. Remote worldwide, LATAM, and remote USD roles he can apply to from Recife stay. A listing is omitted when the page says it is not available in his region, the posting or Adzuna applicant location requirements lock the role to a country that excludes him, the role is locked to a Brazil city, or pay is BRL-only.
+A **Nudge** listing remote AI Engineer and Forward Deployed Engineer jobs, ranked against the stored matching profile. Sources are Adzuna, Get on Board, Remotive, Himalayas, and We Work Remotely worldwide listings, plus the official Greenhouse, Lever, or Ashby posting when a listing points there. It lists links only and does not apply. A listing already posted in a Job digest is not posted again. Remote worldwide, LATAM, and remote USD roles he can apply to from Recife stay. A listing is omitted when the page says it is not available in his region, the posting or applicant location requirements lock the role to a country that excludes him, the role is locked to a Brazil city, or pay is BRL-only.
 _Avoid_: job newsletter, LinkedIn digest
 
 **Expiry**:
