@@ -168,6 +168,29 @@ _LOCKED_PHRASE = re.compile(
     r")\b",
     re.I,
 )
+_RESIDE_LOCK = re.compile(
+    r"(?:must|need to)\s+(?:be\s+)?(?:located|based|reside|live)\s+in\s+([^.;\n]+)",
+    re.I,
+)
+_REMOTE_PAREN = re.compile(r"\bremote\s*\(([^)]+)\)", re.I)
+_CITIZENSHIP_OR_CLEARANCE = re.compile(
+    r"\b(?:u\.s\.|us|united states)\s+citizenship\b|"
+    r"\bmust be (?:a |an )?(?:u\.s\.|us|united states) citizen\b|"
+    r"\bts/?sci\b",
+    re.I,
+)
+_HYBRID_OR_ONSITE = re.compile(
+    r"\b(hybrid|h[ií]brido|partly from home|partly at the office|"
+    r"days onsite|days on-site|onsite weekly|on-site weekly)\b",
+    re.I,
+)
+_OFFICE_CITY = re.compile(
+    r"\b(s[aã]o paulo|rio de janeiro|belo horizonte|bras[ií]lia|curitiba|porto alegre|"
+    r"recife|salvador|fortaleza|campinas|bogot[aá]|medell[ií]n|santiago|c[oó]rdoba|"
+    r"buenos aires|lima|washington|district of columbia)\b",
+    re.I,
+)
+_RECIFE = re.compile(r"\brecife\b", re.I)
 _EXCLUDING_PLACE = re.compile(
     r"\b("
     r"us|usa|u\.s\.a?|united states|"
@@ -568,6 +591,13 @@ def _job_posting_requirements(page: str) -> str:
     return " ".join(names)
 
 
+def _job_posting_offices(page: str) -> str:
+    names: list[str] = []
+    for item in _job_posting_items(page):
+        names.extend(_place_names(item.get("jobLocation")))
+    return " ".join(names)
+
+
 def _usable_posting(text: str) -> bool:
     lowered = text.casefold()
     if len(text) < 40:
@@ -638,6 +668,9 @@ def with_full_posting(job: dict[str, str]) -> dict[str, str]:
     requirements = " ".join(part for part in (_job_posting_requirements(page) for page in pages) if part)
     if requirements:
         enriched["requirements"] = requirements
+    offices = " ".join(part for part in (_job_posting_offices(page) for page in pages) if part)
+    if offices:
+        enriched["area"] = " ".join(part for part in (enriched.get("area", ""), offices) if part)
     if not enriched.get("posting"):
         snippet = job.get("description", "")
         posting = ""
@@ -689,13 +722,16 @@ def _region_blob(job: dict[str, str]) -> str:
 
 
 def _place_open_to_brazil(place: str) -> bool:
-    return bool(_OPEN_REGION.search(place) or _BRAZIL_PLACE.search(place) or _LATAM_PLACE.search(place))
+    """Worldwide, LATAM as a region, or Brazil. A LATAM country list is not enough."""
+    return bool(_OPEN_REGION.search(place) or _BRAZIL_PLACE.search(place))
 
 
 def _place_locked(place: str) -> bool:
     if not place.strip() or _place_open_to_brazil(place):
         return False
-    return bool(_EXCLUDING_PLACE.search(place) or _US_STATE.search(place))
+    return bool(
+        _EXCLUDING_PLACE.search(place) or _US_STATE.search(place) or _LATAM_PLACE.search(place)
+    )
 
 
 def _brazil_city_locked(job: dict[str, str]) -> bool:
@@ -710,23 +746,72 @@ def _brl_only(job: dict[str, str]) -> bool:
     return bool(_BRL_PAY.search(text) and not _USD_PAY.search(text))
 
 
+def _lock_text(job: dict[str, str]) -> str:
+    """Role text plus posting page. Used for locks the search API hides."""
+    return " ".join((_job_text(job), job.get("page", "")))
+
+
+def _named_places_exclude_brazil(places: str) -> bool:
+    text = places.strip()
+    if not text or _place_open_to_brazil(text):
+        return False
+    return bool(_LATAM_PLACE.search(text) or _EXCLUDING_PLACE.search(text) or _US_STATE.search(text))
+
+
+def _residence_excludes_brazil(text: str) -> bool:
+    """Drop a reside/located lock whose country list leaves Brazil out."""
+    for match in _RESIDE_LOCK.finditer(text):
+        if _named_places_exclude_brazil(match.group(1)):
+            return True
+    for match in _REMOTE_PAREN.finditer(text):
+        if _named_places_exclude_brazil(match.group(1)):
+            return True
+    return False
+
+
+def _hybrid_excludes_recife(job: dict[str, str]) -> bool:
+    """Drop hybrid or office roles whose cities do not include Recife.
+
+    Occasional travel or twice-a-year meetings on a 100% remote Brazil role
+    are not a hybrid office lock.
+    """
+    text = " ".join((_lock_text(job), job.get("link", ""))).replace("-", " ")
+    if not _HYBRID_OR_ONSITE.search(text):
+        return False
+    if _RECIFE.search(text):
+        return False
+    if _OFFICE_CITY.search(text) or _US_STATE.search(text):
+        return True
+    if re.search(r"\b(d\.c\.|washington,?\s*d\.?c\.?)\b", text, re.I):
+        return True
+    return False
+
+
 def fits_region(job: dict[str, str]) -> bool:
     """Keep a remote listing unless he cannot apply from Recife.
 
-    Drop a region-blocked page, an explicit country lock, Adzuna
-    applicantLocationRequirements that exclude Brazil, a Brazil city-locked
-    role, or a BRL-only listing. A US location label alone is not a lock.
-    Adzuna country-picker chrome that mentions Brazil is not an open region.
+    Drop a region-blocked page, an explicit country lock, a residence lock
+    whose countries exclude Brazil, applicant location requirements that
+    exclude Brazil, a hybrid office list that excludes Recife, U.S.
+    citizenship or TS/SCI, a Brazil city-locked role, or BRL-only pay.
+    A US location label alone is not a lock. Empty Himalayas restrictions
+    do not override a lock in the posting body. Adzuna country-picker
+    chrome that mentions Brazil is not an open region.
     """
     job_text = _job_text(job)
     page = job.get("page", "")
+    lock_text = _lock_text(job)
     if _UNAVAILABLE_REGION.search(page) or _UNAVAILABLE_REGION.search(job_text):
         return False
-    if _LOCKED_PHRASE.search(job_text):
+    if _LOCKED_PHRASE.search(job_text) or _LOCKED_PHRASE.search(page):
         return False
-    open_to_him = bool(
-        _OPEN_REGION.search(job_text) or _BRAZIL_PLACE.search(job_text) or _LATAM_PLACE.search(job_text)
-    )
+    if _CITIZENSHIP_OR_CLEARANCE.search(lock_text):
+        return False
+    if _residence_excludes_brazil(lock_text):
+        return False
+    if _hybrid_excludes_recife(job):
+        return False
+    open_to_him = bool(_OPEN_REGION.search(job_text) or _BRAZIL_PLACE.search(job_text))
     if _place_locked(job.get("requirements", "")) and not open_to_him:
         return False
     if _brl_only(job) or _brazil_city_locked(job):
@@ -831,7 +916,9 @@ def _rank_prompt(profile: dict[str, Any], jobs: list[dict[str, str]]) -> str:
         "Use only the listings and the profile. Do not invent jobs. "
         f"Drop listings whose required experience is clearly above {candidate_years(profile)} years. "
         "Drop listings he cannot apply to from Recife: a region-unavailable page, an explicit country lock such as US-only, "
-        "Adzuna applicant location requirements limited to the US, US work authorization, a Brazil city-locked role, or BRL-only pay. "
+        "a residence lock whose countries exclude Brazil, applicant location requirements that exclude Brazil, "
+        "US work authorization, U.S. citizenship or TS/SCI, a hybrid office list that excludes Recife, "
+        "a Brazil city-locked role, or BRL-only pay. "
         "Keep remote worldwide, LATAM, and remote USD roles he can apply to from Recife. "
         'Reply with JSON only, shaped as {"ids": ["...", ...]}: ids are listing ids from best match to worst, '
         "including only listings that fit the profile.\n\n"

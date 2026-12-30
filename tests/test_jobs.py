@@ -1182,3 +1182,295 @@ def test_adzuna_can_fail_when_another_source_still_returns_jobs(sender, adzuna, 
     assert "AI Engineer" in sender.texts[0]
     assert "https://himalayas.app/companies/northwind/jobs/ai-engineer" in sender.texts[0]
 
+
+OOWLISH_FULLSTACK = {
+    "title": "Senior Forward Deployed Engineer — Full Stack & AI",
+    "companyName": "Oowlish Technology",
+    "locationRestrictions": ["Argentina", "Brazil"],
+    "description": (
+        "<p>We offer the convenience of remote work. Senior Forward Deployed Engineer. "
+        "Python, TypeScript, LLMs. You must have working rights in one of these countries to apply. "
+        "Argentina Brazil</p>"
+    ),
+    "applicationLink": "https://himalayas.app/companies/oowlish-technology/jobs/senior-forward-deployed-engineer-full-stack-ai",
+    "guid": "https://himalayas.app/companies/oowlish-technology/jobs/senior-forward-deployed-engineer-full-stack-ai",
+}
+OOWLISH_DATA = {
+    **OOWLISH_FULLSTACK,
+    "title": "Senior Forward Deployed Engineer — Data Engineering & AI",
+    "applicationLink": "https://himalayas.app/companies/oowlish-technology/jobs/senior-forward-deployed-engineer-data-engineering-ai",
+    "guid": "https://himalayas.app/companies/oowlish-technology/jobs/senior-forward-deployed-engineer-data-engineering-ai",
+}
+GALAXIES_ACTIVATION = {
+    "title": "Senior Forward Deployed Engineer · Activation",
+    "companyName": "Galaxies Labs",
+    "locationRestrictions": ["Brazil"],
+    "description": (
+        "<p>Senior Forward Deployed Engineer. Python APIs SQL. O trabalho é remoto, com encontros "
+        "pontuais com clientes em São Paulo. Contrato PJ, 100% remoto, com o time espalhado pelo Brasil. "
+        "Encontros presenciais do time em São Paulo, a princípio duas vezes por ano.</p>"
+    ),
+    "applicationLink": "https://himalayas.app/companies/galaxies-labs/jobs/senior-forward-deployed-engineer-activation",
+    "guid": "https://himalayas.app/companies/galaxies-labs/jobs/senior-forward-deployed-engineer-activation",
+}
+MICRO1_FDE = {
+    "title": "Forward Deployed Engineer",
+    "companyName": "micro1",
+    "locationRestrictions": [],
+    "currency": "USD",
+    "minSalary": 150000,
+    "maxSalary": 250000,
+    "description": (
+        "<p>Location: Remote. This hybrid opportunity in the Greater Washington, D.C. area. "
+        "U.S. citizenship and an active TS/SCI clearance (non-negotiable). "
+        "Willingness and ability to work in a hybrid setup in the Greater Washington, D.C. area "
+        "(3–4 days onsite weekly). Python LLM.</p>"
+    ),
+    "applicationLink": "https://himalayas.app/companies/micro1/jobs/forward-deployed-engineer",
+    "guid": "https://himalayas.app/companies/micro1/jobs/forward-deployed-engineer",
+}
+GOB_DIVERSE = {
+    "id": "forward-deployed-engineer-diverse-programmers-remote",
+    "attributes": {
+        "title": "Forward Deployed Engineer",
+        "remote": True,
+        "remote_modality": "remote_local",
+        "countries": ["Remote"],
+        "min_salary": 2500,
+        "max_salary": 3000,
+        "description": "<p>Forward Deployed Engineer. Python APIs. 3+ years. Paid via Wise.</p>",
+        "company": {"data": {"attributes": {"name": "Diverse Programmers"}}},
+    },
+    "links": {"public_url": "https://www.getonbrd.com/jobs/forward-deployed-engineer-diverse-programmers-remote"},
+}
+GOB_ARTEFACT_GEMINI = {
+    "id": "senior-forward-deployed-ai-engineer-gemini-enterprise-artefact-us-remote",
+    "attributes": {
+        "title": "Senior Forward Deployed AI Engineer (Gemini Enterprise)",
+        "remote": True,
+        "remote_modality": "remote_local",
+        "countries": ["Remote"],
+        "min_salary": 5000,
+        "max_salary": 5000,
+        "description": "<p>Senior Forward Deployed AI Engineer. Python RAG. 3–5 years. GCP.</p>",
+        "company": {"data": {"attributes": {"name": "Artefact US"}}},
+    },
+    "links": {
+        "public_url": "https://www.getonbrd.com/jobs/senior-forward-deployed-ai-engineer-gemini-enterprise-artefact-us-remote"
+    },
+}
+GOB_ARTEFACT_ANTHROPIC = {
+    "id": "senior-deployed-ai-engineer-anthropic-artefact-us-remote",
+    "attributes": {
+        "title": "Senior Forward Deployed AI Engineer (Anthropic)",
+        "remote": True,
+        "remote_modality": "remote_local",
+        "countries": ["Remote"],
+        "min_salary": 5000,
+        "max_salary": 5000,
+        "description": "<p>Senior Forward Deployed AI Engineer. Python RAG. 3–5 years. Claude.</p>",
+        "company": {"data": {"attributes": {"name": "Artefact US"}}},
+    },
+    "links": {"public_url": "https://www.getonbrd.com/jobs/senior-deployed-ai-engineer-anthropic-artefact-us-remote"},
+}
+GOB_OMNIX = {
+    "id": "forward-deployed-ai-engineer-portugues-omnix-ai-corp-sao-paulo-rio-de-janeiro-bogota-medellin-santiago-cordoba-buenos-aires-lima",
+    "attributes": {
+        "title": "Forward Deployed AI Engineer ( Portugués )",
+        "remote": False,
+        "remote_modality": "hybrid",
+        "countries": ["Chile", "Argentina", "Peru", "Colombia", "Brasil"],
+        "description": (
+            "<p>Forward Deployed AI Engineer. Python LLMs. Al menos 3 años. "
+            "Trabajo mayoritariamente remoto, con flexibilidad y gestión por objetivos.</p>"
+        ),
+        "company": {"data": {"attributes": {"name": "OMNIX AI Corp"}}},
+    },
+    "links": {
+        "public_url": (
+            "https://www.getonbrd.com/jobs/forward-deployed-ai-engineer-portugues-omnix-ai-corp-"
+            "sao-paulo-rio-de-janeiro-bogota-medellin-santiago-cordoba-buenos-aires-lima"
+        )
+    },
+}
+GOB_ARTEFACT_PAGE = """
+<html><body>
+<p>Location Remote (Argentina and Peru)</p>
+<p>Locally remote only</p>
+<p>Position is 100% remote, but candidates must reside in Argentina and Peru.</p>
+<script type="application/ld+json">
+{"@type": "JobPosting", "title": "Senior Forward Deployed AI Engineer",
+ "applicantLocationRequirements": [{"@type": "Country", "name": "Peru"}, {"@type": "Country", "name": "Argentina"}],
+ "description": "<p>Senior Forward Deployed AI Engineer. Python RAG. Remote.</p>"}
+</script>
+</body></html>
+"""
+GOB_DIVERSE_PAGE = """
+<html><body>
+<p>Location Remote (6 locations)</p>
+<p>Locally remote only</p>
+<p>Position is 100% remote, but candidates must reside in Chile, Argentina, Peru, Colombia, Mexico or Brazil.</p>
+<script type="application/ld+json">
+{"@type": "JobPosting", "title": "Forward Deployed Engineer",
+ "applicantLocationRequirements": [
+   {"@type": "Country", "name": "Brasil"}, {"@type": "Country", "name": "Argentina"},
+   {"@type": "Country", "name": "Peru"}, {"@type": "Country", "name": "Mexico"},
+   {"@type": "Country", "name": "Chile"}, {"@type": "Country", "name": "Colombia"}],
+ "description": "<p>Forward Deployed Engineer. Python APIs. Remote. USD 2500-3000/month.</p>"}
+</script>
+</body></html>
+"""
+GOB_OMNIX_PAGE = """
+<html><body>
+<p>Location São Paulo, Rio de Janeiro, Bogotá, Medellín, Santiago, Córdoba, Buenos Aires, Lima and 5 more (Hybrid)</p>
+<p>Remote work policy Hybrid</p>
+<p>This job is performed partly from home and partly at the office in São Paulo or Rio de Janeiro (Brazil), Bogotá or Medellín (Colombia), Santiago (Chile), Córdoba or Buenos Aires (Argentina) or Lima (Peru).</p>
+<script type="application/ld+json">
+{"@type": "JobPosting", "title": "Forward Deployed AI Engineer ( Portugués )",
+ "jobLocation": [
+   {"@type": "Place", "address": {"@type": "PostalAddress", "addressLocality": "São Paulo", "addressCountry": "BR"}},
+   {"@type": "Place", "address": {"@type": "PostalAddress", "addressLocality": "Rio de Janeiro", "addressCountry": "BR"}},
+   {"@type": "Place", "address": {"@type": "PostalAddress", "addressLocality": "Lima", "addressCountry": "PE"}}],
+ "description": "<p>Forward Deployed AI Engineer. Python. Trabajo mayoritariamente remoto.</p>"}
+</script>
+</body></html>
+"""
+
+
+def test_live_digest_keeps_roles_he_can_apply_to_from_recife(monkeypatch):
+    pages = {
+        "https://www.getonbrd.com/jobs/forward-deployed-engineer-diverse-programmers-remote": GOB_DIVERSE_PAGE,
+    }
+
+    def read_page(url):
+        if url in pages:
+            return pages[url]
+        raise OSError("posting unavailable")
+
+    monkeypatch.setattr(app.jobs, "_read_page", read_page)
+
+    oowlish_full = parse_himalayas(OOWLISH_FULLSTACK)
+    oowlish_data = parse_himalayas(OOWLISH_DATA)
+    galaxies = parse_himalayas(GALAXIES_ACTIVATION)
+    diverse = with_full_posting(parse_getonboard(GOB_DIVERSE))
+
+    for job in (oowlish_full, oowlish_data, galaxies, diverse):
+        assert fits_region(job)
+        assert is_match(job, PROFILE)
+
+    assert "brasil" in diverse.get("requirements", "").casefold()
+    assert "must reside in chile, argentina, peru, colombia, mexico or brazil" in diverse.get("page", "").casefold()
+    assert "são paulo" in galaxies["description"].casefold()
+    assert "100% remoto" in galaxies["description"].casefold()
+
+
+def test_live_digest_drops_roles_he_cannot_apply_to_from_recife(monkeypatch):
+    pages = {
+        "https://www.getonbrd.com/jobs/senior-forward-deployed-ai-engineer-gemini-enterprise-artefact-us-remote": GOB_ARTEFACT_PAGE,
+        "https://www.getonbrd.com/jobs/senior-deployed-ai-engineer-anthropic-artefact-us-remote": GOB_ARTEFACT_PAGE,
+        GOB_OMNIX["links"]["public_url"]: GOB_OMNIX_PAGE,
+    }
+
+    def read_page(url):
+        if url in pages:
+            return pages[url]
+        raise OSError("posting unavailable")
+
+    monkeypatch.setattr(app.jobs, "_read_page", read_page)
+
+    gemini = parse_getonboard(GOB_ARTEFACT_GEMINI)
+    anthropic = parse_getonboard(GOB_ARTEFACT_ANTHROPIC)
+    omnix = parse_getonboard(GOB_OMNIX)
+    micro1 = parse_himalayas(MICRO1_FDE)
+
+    assert gemini.get("requirements", "") == ""
+    assert "argentina" not in gemini["description"].casefold()
+    gemini = with_full_posting(gemini)
+    anthropic = with_full_posting(anthropic)
+    omnix = with_full_posting(omnix)
+
+    assert "peru" in gemini.get("requirements", "").casefold()
+    assert "argentina" in gemini.get("requirements", "").casefold()
+    assert "must reside in argentina and peru" in gemini.get("page", "").casefold()
+    assert "locally remote only" in gemini.get("page", "").casefold()
+    assert "brasil" in omnix.get("area", "").casefold() or "brazil" in omnix.get("area", "").casefold()
+    assert "são paulo" in omnix.get("page", "").casefold()
+    assert micro1["location"] == "Worldwide"
+    assert micro1.get("requirements") == "Worldwide"
+    assert "u.s. citizenship" in micro1["description"].casefold()
+    assert "ts/sci" in micro1["description"].casefold()
+
+    for job in (gemini, anthropic, omnix, micro1):
+        assert not fits_region(job)
+        assert not is_match(job, PROFILE)
+
+
+def test_get_on_board_remote_api_country_is_not_enough_without_the_page_lock(monkeypatch):
+    monkeypatch.setattr(app.jobs, "_read_page", lambda url: GOB_ARTEFACT_PAGE)
+    job = parse_getonboard(GOB_ARTEFACT_GEMINI)
+    assert job["area"] == "Remote"
+    job = with_full_posting(job)
+    assert not fits_region(job)
+
+
+def test_himalayas_empty_restrictions_do_not_override_a_body_lock():
+    job = parse_himalayas(MICRO1_FDE)
+    assert job["location"] == "Worldwide"
+    assert not fits_region(job)
+    assert not is_match(job, PROFILE)
+
+
+def test_brazil_remote_with_occasional_sao_paulo_meetings_stays():
+    job = parse_himalayas(GALAXIES_ACTIVATION)
+    assert fits_region(job)
+    assert is_match(job, PROFILE)
+
+
+def test_search_keeps_applyable_live_listings_and_drops_locked_ones(adzuna, monkeypatch):
+    pages = {
+        "https://www.getonbrd.com/jobs/forward-deployed-engineer-diverse-programmers-remote": GOB_DIVERSE_PAGE,
+        "https://www.getonbrd.com/jobs/senior-forward-deployed-ai-engineer-gemini-enterprise-artefact-us-remote": GOB_ARTEFACT_PAGE,
+        "https://www.getonbrd.com/jobs/senior-deployed-ai-engineer-anthropic-artefact-us-remote": GOB_ARTEFACT_PAGE,
+        GOB_OMNIX["links"]["public_url"]: GOB_OMNIX_PAGE,
+    }
+
+    def read_page(url):
+        if url in pages:
+            return pages[url]
+        raise OSError("posting unavailable")
+
+    monkeypatch.setattr(app.jobs, "_adzuna", lambda country, what: [])
+    monkeypatch.setattr(app.jobs, "_read_page", read_page)
+    monkeypatch.setattr(
+        app.job_sources,
+        "fetch_getonboard",
+        lambda profile: [
+            parse_getonboard(GOB_DIVERSE),
+            parse_getonboard(GOB_ARTEFACT_GEMINI),
+            parse_getonboard(GOB_ARTEFACT_ANTHROPIC),
+            parse_getonboard(GOB_OMNIX),
+        ],
+    )
+    monkeypatch.setattr(
+        app.job_sources,
+        "fetch_himalayas",
+        lambda profile: [
+            parse_himalayas(OOWLISH_FULLSTACK),
+            parse_himalayas(OOWLISH_DATA),
+            parse_himalayas(GALAXIES_ACTIVATION),
+            parse_himalayas(MICRO1_FDE),
+        ],
+    )
+
+    found = search_jobs(PROFILE)
+    links = [job["link"] for job in found]
+    assert "https://himalayas.app/companies/oowlish-technology/jobs/senior-forward-deployed-engineer-full-stack-ai" in links
+    assert "https://himalayas.app/companies/oowlish-technology/jobs/senior-forward-deployed-engineer-data-engineering-ai" in links
+    assert "https://www.getonbrd.com/jobs/forward-deployed-engineer-diverse-programmers-remote" in links
+    assert "https://himalayas.app/companies/galaxies-labs/jobs/senior-forward-deployed-engineer-activation" in links
+    assert "https://www.getonbrd.com/jobs/senior-forward-deployed-ai-engineer-gemini-enterprise-artefact-us-remote" not in links
+    assert "https://www.getonbrd.com/jobs/senior-deployed-ai-engineer-anthropic-artefact-us-remote" not in links
+    assert GOB_OMNIX["links"]["public_url"] not in links
+    assert "https://himalayas.app/companies/micro1/jobs/forward-deployed-engineer" not in links
+    assert len(found) == 4
+
