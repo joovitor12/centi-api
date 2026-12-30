@@ -3,9 +3,10 @@
 import json
 import re
 from datetime import date, datetime
+from html import unescape
 from os import getenv
 from typing import Any, Optional
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from urllib.request import Request, urlopen
 
 from app.clock import at_clock, heading_date, next_midnight
@@ -25,6 +26,9 @@ MAX_JOBS = 8
 # CV timeline, internships included. Used when the stored profile has no years value.
 CANDIDATE_YEARS = 4.5
 RANK_MAX_TOKENS = 2000
+POSTING_TIMEOUT = 10
+POSTING_MAX_BYTES = 1_500_000
+ADZUNA_SNIPPET_CHARS = 500
 
 DEFAULT_PROFILE: dict[str, Any] = {
     "roles": ["AI Engineer", "Forward Deployed Engineer"],
@@ -81,6 +85,14 @@ _ROLE = re.compile(
 )
 _PORTUGUESE_TITLE = re.compile(r"\b(engenheiro|desenvolvedor|vaga|est[aá]gio)\b", re.I)
 _LINKEDIN = re.compile(r"(^|\.)linkedin\.com$", re.I)
+_ADZUNA_HOST = re.compile(r"(^|\.)adzuna\.", re.I)
+_ADZUNA_LAND = re.compile(r"^/(?:jobs/)?land/ad/(\d+)/?$", re.I)
+_ADZUNA_DETAILS = re.compile(r"^/(?:jobs/)?details/(\d+)/?$", re.I)
+_LD_JSON = re.compile(
+    r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+    re.I | re.S,
+)
+_TAGS = re.compile(r"(?is)<(script|style).*?>.*?</\1>|<[^>]+>")
 _YEARS = re.compile(
     r"(?:(?P<qual>at least|minimum(?: of)?|min\.?|over|more than)\s+)?"
     r"(?P<min>\d+(?:\.\d+)?)\s*\+?\s*"
@@ -215,9 +227,121 @@ def _optional_years(blob: str, start: int, end: int) -> bool:
     return bool(_OPTIONAL_YEARS.search(window))
 
 
+def _plain_text(value: str) -> str:
+    text = unescape(value or "")
+    text = _TAGS.sub(" ", text)
+    return " ".join(text.split())
+
+
+def _adzuna_details_url(link: str) -> str:
+    """Adzuna details page for a listing. Land links 403; details pages need utm_medium=api."""
+    parsed = urlparse(link)
+    if not _ADZUNA_HOST.search(parsed.hostname or ""):
+        return ""
+    match = _ADZUNA_LAND.match(parsed.path) or _ADZUNA_DETAILS.match(parsed.path)
+    if match is None:
+        return ""
+    query = [(key, value) for key, value in parse_qsl(parsed.query) if key.startswith("utm_")]
+    if not any(key == "utm_medium" for key, _ in query):
+        query.append(("utm_medium", "api"))
+    return urlunparse((parsed.scheme or "https", parsed.netloc, f"/details/{match.group(1)}", "", urlencode(query), ""))
+
+
+def _posting_urls(link: str) -> list[str]:
+    urls: list[str] = []
+    details = _adzuna_details_url(link)
+    if details:
+        urls.append(details)
+    if link and link not in urls:
+        urls.append(link)
+    return urls
+
+
+def _ld_items(payload: Any) -> list[Any]:
+    if isinstance(payload, list):
+        items: list[Any] = []
+        for item in payload:
+            items.extend(_ld_items(item))
+        return items
+    if isinstance(payload, dict):
+        graph = payload.get("@graph")
+        if isinstance(graph, list):
+            return _ld_items(graph)
+        return [payload]
+    return []
+
+
+def _job_posting_text(page: str) -> str:
+    for match in _LD_JSON.finditer(page):
+        try:
+            payload = json.loads(match.group(1))
+        except json.JSONDecodeError:
+            continue
+        for item in _ld_items(payload):
+            if not isinstance(item, dict):
+                continue
+            kind = item.get("@type")
+            types = kind if isinstance(kind, list) else [kind]
+            if not any(str(entry) == "JobPosting" for entry in types):
+                continue
+            text = _plain_text(str(item.get("description") or ""))
+            if text:
+                return text
+    return ""
+
+
+def _usable_posting(text: str) -> bool:
+    lowered = text.casefold()
+    if len(text) < 40:
+        return False
+    if "access denied" in lowered and len(text) < 400:
+        return False
+    return True
+
+
+def _read_page(url: str) -> str:
+    request = Request(
+        url,
+        headers={"User-Agent": "Centi/1.0", "Accept": "text/html,application/xhtml+xml"},
+    )
+    with urlopen(request, timeout=POSTING_TIMEOUT) as response:
+        raw = response.read(POSTING_MAX_BYTES)
+        charset = response.headers.get_content_charset() or "utf-8"
+    return raw.decode(charset, "replace")
+
+
+def full_posting(job: dict[str, str]) -> str:
+    """Full posting text from Adzuna or the redirect page, or empty if it cannot be read."""
+    snippet = job.get("description", "")
+    if len(snippet) > ADZUNA_SNIPPET_CHARS and not snippet.endswith(("...", "…")):
+        return snippet
+    for url in _posting_urls(job.get("link", "")):
+        try:
+            page = _read_page(url)
+        except Exception:
+            continue
+        posting = _job_posting_text(page)
+        text = posting or _plain_text(page)
+        if _usable_posting(text) and (posting or len(text) > len(snippet)):
+            return text
+    return ""
+
+
+def with_full_posting(job: dict[str, str]) -> dict[str, str]:
+    """Attach the full posting when it can be read. Fetch failures keep the snippet."""
+    if job.get("posting"):
+        return job
+    text = full_posting(job)
+    if not text:
+        return job
+    enriched = dict(job)
+    enriched["posting"] = text
+    return enriched
+
+
 def required_years(job: dict[str, str]) -> Optional[float]:
-    """Highest clearly required years in the title or description, or None if unstated."""
-    blob = f"{job.get('title', '')} {job.get('description', '')}"
+    """Highest clearly required years in the title or posting text, or None if unstated."""
+    blob = f"{job.get('title', '')} {job.get('description', '')} {job.get('posting', '')}"
     found: list[float] = []
     for match in _YEARS.finditer(blob):
         if _optional_years(blob, match.start(), match.end()):
@@ -236,7 +360,7 @@ def fits_experience(job: dict[str, str], profile: dict[str, Any]) -> bool:
     return needed is None or needed <= candidate_years(profile)
 
 
-def is_match(job: dict[str, str], profile: dict[str, Any]) -> bool:
+def fits_listing(job: dict[str, str], profile: dict[str, Any]) -> bool:
     title = job.get("title", "")
     blob = _blob(job)
     if _PORTUGUESE_TITLE.search(title):
@@ -253,7 +377,11 @@ def is_match(job: dict[str, str], profile: dict[str, Any]) -> bool:
     for name in profile.get("exclude_companies") or []:
         if name.casefold() and name.casefold() in company:
             return False
-    return fits_experience(job, profile)
+    return True
+
+
+def is_match(job: dict[str, str], profile: dict[str, Any]) -> bool:
+    return fits_listing(job, profile) and fits_experience(job, profile)
 
 
 def keyword_score(job: dict[str, str], profile: dict[str, Any]) -> int:
@@ -283,7 +411,10 @@ def search_jobs(profile: dict[str, Any]) -> list[dict[str, str]]:
                 if job is None or job["id"] in seen:
                     continue
                 seen.add(job["id"])
-                if is_match(job, profile):
+                if not fits_listing(job, profile):
+                    continue
+                job = with_full_posting(job)
+                if fits_experience(job, profile):
                     found.append(job)
     return found
 
