@@ -9,6 +9,7 @@ from app.jobs import (
     DEFAULT_PROFILE,
     compose_job_digest,
     fits_experience,
+    fits_region,
     is_match,
     job_nudges,
     keyword_score,
@@ -153,6 +154,56 @@ FULL_POSTING_NO_YEARS = """
 </script>
 </body></html>
 """
+CYMA_US = {
+    "id": "13",
+    "title": "Forward Deployed Engineer",
+    "company": {"display_name": "Cyma Systems Inc"},
+    "location": {"display_name": "US", "area": ["US"]},
+    "description": "Remote Forward Deployed Engineer. Python. Need on our W2.",
+    "redirect_url": "https://www.adzuna.com/land/ad/13?utm_medium=api&utm_source=api",
+}
+US_WORLDWIDE = {
+    "id": "14",
+    "title": "AI Engineer",
+    "company": {"display_name": "Northwind"},
+    "location": {"display_name": "US", "area": ["US"]},
+    "description": "Remote AI Engineer. Python RAG. Open worldwide.",
+    "redirect_url": "https://example.com/jobs/14",
+}
+LATAM_USD = {
+    "id": "15",
+    "title": "AI Engineer",
+    "company": {"display_name": "Telepatia"},
+    "location": {"display_name": "LATAM Remote"},
+    "description": "Fully remote LATAM. Paid in USD. Python agents.",
+    "redirect_url": "https://example.com/jobs/15",
+}
+WORLDWIDE_USD = {
+    "id": "18",
+    "title": "Forward Deployed Engineer",
+    "company": {"display_name": "Northwind"},
+    "location": {"display_name": "Remote"},
+    "description": "Remote worldwide Forward Deployed Engineer. Paid in USD. Python.",
+    "redirect_url": "https://example.com/jobs/18",
+}
+REGION_BLOCKED_PAGE = """
+<html><body>
+<h2>Sorry, this job is not available in your region</h2>
+<script type="application/ld+json">
+{"@type": "JobPosting", "title": "AI Engineer",
+ "description": "<p>Remote Python RAG role. Work with customers and ship production agents.</p>"}
+</script>
+</body></html>
+"""
+US_ONLY_POSTING = """
+<html><body>
+<script type="application/ld+json">
+{"@type": "JobPosting", "title": "Forward Deployed Engineer",
+ "applicantLocationRequirements": {"@type": "Country", "name": "USA"},
+ "description": "<p>Remote Forward Deployed Engineer. Must be located in the United States.</p>"}
+</script>
+</body></html>
+"""
 
 
 def _unavailable_posting(url):
@@ -242,7 +293,12 @@ def test_years_after_the_snippet_are_read_from_the_full_posting(monkeypatch):
         "https://www.adzuna.com/details/11?utm_medium=api&utm_source=api": FULL_POSTING_EIGHT_YEARS,
         "https://www.adzuna.com/details/12?utm_medium=api&utm_source=api": FULL_POSTING_SEVEN_YEARS,
     }
-    monkeypatch.setattr(app.jobs, "_read_page", lambda url: pages[url])
+    def read_page(url):
+        if url in pages:
+            return pages[url]
+        raise OSError("posting unavailable")
+
+    monkeypatch.setattr(app.jobs, "_read_page", read_page)
 
     palni = parse_listing(SNIPPET_OMITS_YEARS)
     dcm = parse_listing(SNIPPET_OMITS_RANGE)
@@ -557,3 +613,104 @@ def test_jobs_from_an_earlier_digest_text_are_treated_as_already_sent(sender, ad
     assert "https://example.com/jobs/2" in text
     ids, urls = seen_job_keys()
     assert "https://example.com/jobs/1" in urls or "https://example.com/jobs/1" in ids
+
+
+def test_us_only_listings_are_dropped_and_latam_or_worldwide_are_kept():
+    assert is_match(parse_listing(REMOTE_AI), PROFILE)
+    assert is_match(parse_listing(REMOTE_FDE), PROFILE)
+    assert is_match(parse_listing(LATAM_USD), PROFILE)
+    assert is_match(parse_listing(WORLDWIDE_USD), PROFILE)
+    assert is_match(parse_listing(US_WORLDWIDE), PROFILE)
+    assert not fits_region(parse_listing(CYMA_US))
+    assert not is_match(parse_listing(CYMA_US), PROFILE)
+
+
+def test_the_digest_is_not_limited_to_brazil_or_brl_listings():
+    worldwide = parse_listing(WORLDWIDE_USD)
+    latam = parse_listing(LATAM_USD)
+    assert "brazil" not in worldwide["location"].casefold()
+    assert "brasil" not in worldwide["location"].casefold()
+    assert "brl" not in worldwide["description"].casefold()
+    assert "usd" in worldwide["description"].casefold()
+    assert "usd" in latam["description"].casefold()
+    assert is_match(worldwide, PROFILE)
+    assert is_match(latam, PROFILE)
+    assert fits_region(worldwide)
+    assert fits_region(latam)
+
+
+def test_an_adzuna_page_that_says_the_job_is_unavailable_in_region_is_dropped(monkeypatch):
+    listing = {
+        "id": "16",
+        "title": "AI Engineer",
+        "company": {"display_name": "Northwind"},
+        "location": {"display_name": "Remote"},
+        "description": "Remote Python RAG role.",
+        "redirect_url": "https://www.adzuna.com/land/ad/16?utm_medium=api&utm_source=api",
+    }
+    monkeypatch.setattr(app.jobs, "_read_page", lambda url: REGION_BLOCKED_PAGE)
+    job = with_full_posting(parse_listing(listing))
+    assert "not available in your region" in job.get("page", "").casefold()
+    assert not fits_region(job)
+    assert not is_match(job, PROFILE)
+
+
+def test_a_full_posting_locked_to_the_united_states_is_dropped(monkeypatch):
+    listing = {
+        "id": "17",
+        "title": "Forward Deployed Engineer",
+        "company": {"display_name": "Cyma Systems Inc"},
+        "location": {"display_name": "Remote"},
+        "description": "Remote Forward Deployed Engineer. Python.",
+        "redirect_url": "https://www.adzuna.com/land/ad/17?utm_medium=api&utm_source=api",
+    }
+    monkeypatch.setattr(app.jobs, "_read_page", lambda url: US_ONLY_POSTING)
+    job = with_full_posting(parse_listing(listing))
+    assert not fits_region(job)
+    assert not is_match(job, PROFILE)
+
+
+def test_search_omits_region_blocked_listings_and_keeps_latam(adzuna, monkeypatch):
+    listings = {
+        ("br", "AI Engineer"): [REMOTE_AI, LATAM_USD],
+        ("br", "Forward Deployed Engineer"): [REMOTE_FDE],
+        ("us", "AI Engineer"): [US_WORLDWIDE],
+        ("us", "Forward Deployed Engineer"): [CYMA_US, WORLDWIDE_USD],
+    }
+    monkeypatch.setattr(app.jobs, "_adzuna", lambda country, what: listings[(country, what)])
+
+    found = search_jobs(PROFILE)
+    ids = [job["id"] for job in found]
+    assert "1" in ids
+    assert "2" in ids
+    assert "14" in ids
+    assert "15" in ids
+    assert "18" in ids
+    assert "13" not in ids
+
+
+def test_the_digest_omits_a_us_only_listing(sender, adzuna, monkeypatch):
+    listings = {
+        ("br", "AI Engineer"): [REMOTE_AI],
+        ("br", "Forward Deployed Engineer"): [REMOTE_FDE],
+        ("us", "AI Engineer"): [],
+        ("us", "Forward Deployed Engineer"): [CYMA_US],
+    }
+    monkeypatch.setattr(app.jobs, "_adzuna", lambda country, what: listings[(country, what)])
+    monkeypatch.setattr(app.jobs, "complete", lambda prompt, max_tokens: "sorry")
+
+    deliver([job_nudges], at(12, 8, 0), sender)
+
+    text = sender.texts[0]
+    assert "Senior AI Engineer" in text
+    assert "Forward Deployed Engineer" in text
+    assert "Cyma Systems" not in text
+    assert "https://www.adzuna.com/land/ad/13" not in text
+    assert "apply now" not in text.casefold()
+
+
+def test_ranking_fallback_drops_region_locked_listings(monkeypatch):
+    monkeypatch.setattr(app.jobs, "complete", lambda prompt, max_tokens: "sorry")
+    jobs = [parse_listing(CYMA_US), parse_listing(REMOTE_FDE), parse_listing(REMOTE_AI)]
+    ranked = rank_jobs(jobs, PROFILE)
+    assert [job["id"] for job in ranked] == ["1", "2"]
