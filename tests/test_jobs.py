@@ -12,6 +12,7 @@ from app.jobs import (
     is_match,
     job_nudges,
     keyword_score,
+    listing_id,
     load_profile,
     parse_listing,
     rank_jobs,
@@ -19,7 +20,7 @@ from app.jobs import (
     search_jobs,
     with_full_posting,
 )
-from db.nudges import get_setting, set_setting
+from db.nudges import connect, get_setting, seen_job_keys, set_setting
 from tests.conftest import at
 
 PROFILE = DEFAULT_PROFILE
@@ -430,3 +431,129 @@ def test_the_digest_fallback_does_not_post_over_years_listings(sender, adzuna, m
     assert "8+ years" not in text
     assert "https://example.com/jobs/7" not in text
     assert "https://example.com/jobs/1" in text
+
+
+def test_a_listing_without_an_adzuna_id_uses_the_posting_url():
+    row = {key: value for key, value in REMOTE_AI.items() if key != "id"}
+    job = parse_listing(row)
+    assert job["id"] == "https://example.com/jobs/1"
+    assert listing_id(job) == "https://example.com/jobs/1"
+
+
+def test_the_same_job_is_not_posted_twice_in_one_digest(sender, adzuna, monkeypatch):
+    twin = {**REMOTE_AI, "id": "99", "redirect_url": "https://example.com/jobs/1"}
+    listings = {
+        ("br", "AI Engineer"): [REMOTE_AI, twin],
+        ("br", "Forward Deployed Engineer"): [REMOTE_FDE, REMOTE_FDE],
+        ("us", "AI Engineer"): [REMOTE_AI],
+        ("us", "Forward Deployed Engineer"): [],
+    }
+    monkeypatch.setattr(app.jobs, "_adzuna", lambda country, what: listings[(country, what)])
+    monkeypatch.setattr(app.jobs, "complete", lambda prompt, max_tokens: json.dumps({"ids": ["1", "99", "1", "2"]}))
+
+    deliver([job_nudges], at(12, 8, 0), sender)
+
+    text = sender.texts[0]
+    assert text.count("https://example.com/jobs/1") == 1
+    assert text.count("https://example.com/jobs/2") == 1
+    assert "https://example.com/jobs/99" not in text
+
+
+def test_a_job_posted_yesterday_is_not_posted_again(sender, adzuna, monkeypatch):
+    deliver([job_nudges], at(12, 8, 0), sender)
+    first = sender.texts[0]
+    assert "https://example.com/jobs/1" in first
+    assert "https://example.com/jobs/2" in first
+    ids, urls = seen_job_keys()
+    assert "1" in ids
+    assert "2" in ids
+    assert "https://example.com/jobs/1" in urls
+
+    listings = {
+        ("br", "AI Engineer"): [REMOTE_AI, FOUR_YEARS],
+        ("br", "Forward Deployed Engineer"): [REMOTE_FDE],
+        ("us", "AI Engineer"): [REMOTE_AI],
+        ("us", "Forward Deployed Engineer"): [],
+    }
+    monkeypatch.setattr(app.jobs, "_adzuna", lambda country, what: listings[(country, what)])
+    monkeypatch.setattr(app.jobs, "complete", lambda prompt, max_tokens: "sorry")
+
+    deliver([job_nudges], at(13, 8, 0), sender)
+
+    assert len(sender.sent) == 2
+    second = sender.texts[1]
+    assert second.startswith("*Jobs, Sunday, 13 Dec*")
+    assert "https://example.com/jobs/8" in second
+    assert "https://example.com/jobs/1" not in second
+    assert "https://example.com/jobs/2" not in second
+
+
+def test_jobs_are_remembered_only_after_slack_accepts_the_digest(sender, adzuna):
+    sender.failures = 1
+    deliver([job_nudges], at(12, 8, 0), sender)
+    assert sender.sent == []
+    ids, urls = seen_job_keys()
+    assert ids == set()
+    assert urls == set()
+
+    deliver([job_nudges], at(12, 8, 1), sender)
+    assert len(sender.sent) == 1
+    ids, urls = seen_job_keys()
+    assert "1" in ids
+    assert "https://example.com/jobs/2" in urls
+
+
+def test_jobs_left_out_by_the_daily_cap_can_appear_the_next_day(sender, adzuna, monkeypatch):
+    extras = []
+    for number in range(20, 29):
+        extras.append(
+            {
+                "id": str(number),
+                "title": "AI Engineer",
+                "company": {"display_name": "Northwind"},
+                "location": {"display_name": "Remote"},
+                "description": "Remote Python RAG role.",
+                "redirect_url": f"https://example.com/jobs/{number}",
+            }
+        )
+    listings = {
+        ("br", "AI Engineer"): extras,
+        ("br", "Forward Deployed Engineer"): [],
+        ("us", "AI Engineer"): [],
+        ("us", "Forward Deployed Engineer"): [],
+    }
+    monkeypatch.setattr(app.jobs, "_adzuna", lambda country, what: listings[(country, what)])
+    monkeypatch.setattr(app.jobs, "complete", lambda prompt, max_tokens: "sorry")
+
+    deliver([job_nudges], at(12, 8, 0), sender)
+    first = sender.texts[0]
+    posted = [f"https://example.com/jobs/{number}" for number in range(20, 29) if f"https://example.com/jobs/{number}" in first]
+    leftover = [f"https://example.com/jobs/{number}" for number in range(20, 29) if f"https://example.com/jobs/{number}" not in first]
+    assert len(posted) == 8
+    assert len(leftover) == 1
+
+    deliver([job_nudges], at(13, 8, 0), sender)
+    second = sender.texts[1]
+    assert leftover[0] in second
+    for link in posted:
+        assert link not in second
+
+
+def test_jobs_from_an_earlier_digest_text_are_treated_as_already_sent(sender, adzuna, monkeypatch):
+    with connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO deliveries (key, status, text, updated_at)
+            VALUES ('jobs:2026-12-11', 'sent', ?, '2026-12-11T08:00:00')
+            """,
+            ("*Jobs, Friday, 11 Dec*\n• *Senior AI Engineer* — Northwind (Remote)\n  https://example.com/jobs/1",),
+        )
+    monkeypatch.setattr(app.jobs, "complete", lambda prompt, max_tokens: "sorry")
+
+    deliver([job_nudges], at(12, 8, 0), sender)
+
+    text = sender.texts[0]
+    assert "https://example.com/jobs/1" not in text
+    assert "https://example.com/jobs/2" in text
+    ids, urls = seen_job_keys()
+    assert "https://example.com/jobs/1" in urls or "https://example.com/jobs/1" in ids

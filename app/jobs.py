@@ -13,12 +13,20 @@ from app.clock import at_clock, heading_date, next_midnight
 from app.delivery import Due, Message
 from app.llm import complete
 from app.tracing import observation
-from db.nudges import get_setting, set_setting
+from db.nudges import (
+    get_setting,
+    remember_seen_jobs,
+    seen_job_keys,
+    sent_job_digest_texts,
+    set_setting,
+)
 from tools.digest import digest_at
 
 from agno.utils.log import log_error
 
 PROFILE_KEY = "job_profile"
+PENDING_KEY = "jobs_pending"
+_DIGEST_URL = re.compile(r"https?://\S+")
 ADZUNA_COUNTRIES = ("br", "us")
 MAX_DAYS_OLD = 2
 MAX_PER_SEARCH = 20
@@ -186,6 +194,11 @@ def _text(value: Any) -> str:
     return str(value or "").strip()
 
 
+def listing_id(job: dict[str, str]) -> str:
+    """Stable listing id: the Adzuna id when present, otherwise the posting URL."""
+    return (job.get("id") or job.get("link") or "").strip()
+
+
 def parse_listing(row: dict[str, Any]) -> Optional[dict[str, str]]:
     title = _text(row.get("title"))
     link = _text(row.get("redirect_url") or row.get("url"))
@@ -207,6 +220,75 @@ def parse_listing(row: dict[str, Any]) -> Optional[dict[str, str]]:
         "link": link,
         "description": description,
     }
+
+
+def _remembered_jobs() -> tuple[set[str], set[str]]:
+    """Ids and URLs already posted. Seeds from earlier Job digest texts after an upgrade."""
+    ids, urls = seen_job_keys()
+    seeded: list[tuple[str, str]] = []
+    for text in sent_job_digest_texts():
+        for url in _DIGEST_URL.findall(text):
+            cleaned = url.rstrip(").,]")
+            if cleaned and cleaned not in urls and cleaned not in ids:
+                seeded.append((cleaned, cleaned))
+                ids.add(cleaned)
+                urls.add(cleaned)
+    if seeded:
+        remember_seen_jobs(seeded)
+    return ids, urls
+
+
+def already_posted(job: dict[str, str], ids: set[str], urls: set[str]) -> bool:
+    job_id = listing_id(job)
+    link = (job.get("link") or "").strip()
+    return bool((job_id and (job_id in ids or job_id in urls)) or (link and (link in urls or link in ids)))
+
+
+def unique_jobs(jobs: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Keep the first listing for each Adzuna id and each posting URL."""
+    seen_ids: set[str] = set()
+    seen_urls: set[str] = set()
+    unique: list[dict[str, str]] = []
+    for job in jobs:
+        if already_posted(job, seen_ids, seen_urls):
+            continue
+        job_id = listing_id(job)
+        link = (job.get("link") or "").strip()
+        if job_id:
+            seen_ids.add(job_id)
+        if link:
+            seen_urls.add(link)
+        unique.append(job)
+    return unique
+
+
+def _save_pending(day: date, jobs: list[dict[str, str]]) -> None:
+    payload = {
+        "day": day.isoformat(),
+        "jobs": [{"id": listing_id(job), "url": job.get("link", "")} for job in jobs if listing_id(job)],
+    }
+    set_setting(PENDING_KEY, json.dumps(payload))
+
+
+def remember_posted_jobs(day: date) -> None:
+    """Mark the listings from this day's digest as sent. Runs only after Slack accepts the post."""
+    raw = get_setting(PENDING_KEY)
+    if not raw:
+        return
+    try:
+        stored = json.loads(raw)
+    except json.JSONDecodeError:
+        return
+    if not isinstance(stored, dict) or stored.get("day") != day.isoformat():
+        return
+    jobs = stored.get("jobs") or []
+    remembered = [
+        (str(item.get("id") or ""), str(item.get("url") or ""))
+        for item in jobs
+        if isinstance(item, dict) and item.get("id")
+    ]
+    remember_seen_jobs(remembered)
+    set_setting(PENDING_KEY, "")
 
 
 def _blob(job: dict[str, str]) -> str:
@@ -402,15 +484,23 @@ def keyword_score(job: dict[str, str], profile: dict[str, Any]) -> int:
 
 
 def search_jobs(profile: dict[str, Any]) -> list[dict[str, str]]:
-    seen: set[str] = set()
+    posted_ids, posted_urls = _remembered_jobs()
+    seen_ids: set[str] = set()
+    seen_urls: set[str] = set()
     found: list[dict[str, str]] = []
     for country in ADZUNA_COUNTRIES:
         for role in profile.get("roles") or []:
             for row in _adzuna(country, str(role)):
                 job = parse_listing(row)
-                if job is None or job["id"] in seen:
+                if job is None or already_posted(job, seen_ids, seen_urls):
                     continue
-                seen.add(job["id"])
+                job_id = listing_id(job)
+                if job_id:
+                    seen_ids.add(job_id)
+                if job.get("link"):
+                    seen_urls.add(job["link"])
+                if already_posted(job, posted_ids, posted_urls):
+                    continue
                 if not fits_listing(job, profile):
                     continue
                 job = with_full_posting(job)
@@ -480,7 +570,7 @@ def rank_jobs(jobs: list[dict[str, str]], profile: dict[str, Any]) -> list[dict[
     except Exception as error:
         log_error(f"Job ranking failed: {error}")
         ordered = scored
-    return ordered[:MAX_JOBS]
+    return unique_jobs(ordered)[:MAX_JOBS]
 
 
 def _line(job: dict[str, str]) -> str:
@@ -505,7 +595,8 @@ def compose_job_digest(now: datetime) -> Message:
         ) as step:
             found = search_jobs(profile)
             step.update(output=[{"id": job["id"], "title": job["title"]} for job in found])
-        ranked = rank_jobs(found, profile)
+        ranked = unique_jobs(rank_jobs(found, profile))
+        _save_pending(now.date(), ranked)
         heading = f"*Jobs, {heading_date(now.date())}*"
         if not ranked:
             text = f"{heading}\nNo matching remote jobs today."
@@ -523,10 +614,12 @@ def job_nudges(now: datetime) -> list[Due]:
     load_profile()
     if not jobs_configured() or now < at_clock(now, digest_at()):
         return []
+    day = now.date()
     return [
         Due(
-            key=job_key(now.date()),
+            key=job_key(day),
             compose=lambda: compose_job_digest(now),
             expires_at=next_midnight(now),
+            on_sent=lambda: remember_posted_jobs(day),
         )
     ]

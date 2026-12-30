@@ -34,7 +34,7 @@ A **Nudge** summarizing the last day's inbox mail, leaving out promotions and so
 _Avoid_: digest, mail digest
 
 **Job digest**:
-A **Nudge** listing remote AI Engineer and Forward Deployed Engineer jobs, ranked against the stored matching profile. It lists links only and does not apply.
+A **Nudge** listing remote AI Engineer and Forward Deployed Engineer jobs, ranked against the stored matching profile. It lists links only and does not apply. A listing already posted in a Job digest is not posted again.
 _Avoid_: job newsletter, LinkedIn digest
 
 **Expiry**:
