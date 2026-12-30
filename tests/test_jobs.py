@@ -186,6 +186,22 @@ WORLDWIDE_USD = {
     "description": "Remote worldwide Forward Deployed Engineer. Paid in USD. Python.",
     "redirect_url": "https://example.com/jobs/18",
 }
+REMOTE_USD_US = {
+    "id": "19",
+    "title": "AI Engineer",
+    "company": {"display_name": "Northwind"},
+    "location": {"display_name": "US", "area": ["US"]},
+    "description": "Remote AI Engineer. Paid in USD. Python RAG.",
+    "redirect_url": "https://example.com/jobs/19",
+}
+US_ONLY_LOCK = {
+    "id": "21",
+    "title": "Forward Deployed Engineer",
+    "company": {"display_name": "Cyma Systems Inc"},
+    "location": {"display_name": "US", "area": ["US"]},
+    "description": "Remote Forward Deployed Engineer. US-only. Must be located in the United States.",
+    "redirect_url": "https://example.com/jobs/21",
+}
 REGION_BLOCKED_PAGE = """
 <html><body>
 <h2>Sorry, this job is not available in your region</h2>
@@ -621,8 +637,20 @@ def test_us_only_listings_are_dropped_and_latam_or_worldwide_are_kept():
     assert is_match(parse_listing(LATAM_USD), PROFILE)
     assert is_match(parse_listing(WORLDWIDE_USD), PROFILE)
     assert is_match(parse_listing(US_WORLDWIDE), PROFILE)
-    assert not fits_region(parse_listing(CYMA_US))
-    assert not is_match(parse_listing(CYMA_US), PROFILE)
+    assert is_match(parse_listing(CYMA_US), PROFILE)
+    assert is_match(parse_listing(REMOTE_USD_US), PROFILE)
+    assert not fits_region(parse_listing(US_ONLY_LOCK))
+    assert not is_match(parse_listing(US_ONLY_LOCK), PROFILE)
+
+
+def test_a_remote_usd_listing_labeled_us_stays_without_a_worldwide_phrase():
+    job = parse_listing(REMOTE_USD_US)
+    assert job["location"] == "US"
+    assert "worldwide" not in job["description"].casefold()
+    assert "latam" not in job["description"].casefold()
+    assert "usd" in job["description"].casefold()
+    assert fits_region(job)
+    assert is_match(job, PROFILE)
 
 
 def test_the_digest_is_not_limited_to_brazil_or_brl_listings():
@@ -674,8 +702,8 @@ def test_search_omits_region_blocked_listings_and_keeps_latam(adzuna, monkeypatc
     listings = {
         ("br", "AI Engineer"): [REMOTE_AI, LATAM_USD],
         ("br", "Forward Deployed Engineer"): [REMOTE_FDE],
-        ("us", "AI Engineer"): [US_WORLDWIDE],
-        ("us", "Forward Deployed Engineer"): [CYMA_US, WORLDWIDE_USD],
+        ("us", "AI Engineer"): [US_WORLDWIDE, REMOTE_USD_US],
+        ("us", "Forward Deployed Engineer"): [CYMA_US, WORLDWIDE_USD, US_ONLY_LOCK],
     }
     monkeypatch.setattr(app.jobs, "_adzuna", lambda country, what: listings[(country, what)])
 
@@ -683,27 +711,36 @@ def test_search_omits_region_blocked_listings_and_keeps_latam(adzuna, monkeypatc
     ids = [job["id"] for job in found]
     assert "1" in ids
     assert "2" in ids
+    assert "13" in ids
     assert "14" in ids
     assert "15" in ids
     assert "18" in ids
-    assert "13" not in ids
+    assert "19" in ids
+    assert "21" not in ids
 
 
-def test_the_digest_omits_a_us_only_listing(sender, adzuna, monkeypatch):
+def test_the_digest_omits_a_region_unavailable_listing(sender, adzuna, monkeypatch):
     listings = {
         ("br", "AI Engineer"): [REMOTE_AI],
         ("br", "Forward Deployed Engineer"): [REMOTE_FDE],
-        ("us", "AI Engineer"): [],
+        ("us", "AI Engineer"): [REMOTE_USD_US],
         ("us", "Forward Deployed Engineer"): [CYMA_US],
     }
+
+    def read_page(url):
+        if "13" in url:
+            return REGION_BLOCKED_PAGE
+        raise OSError("posting unavailable")
+
     monkeypatch.setattr(app.jobs, "_adzuna", lambda country, what: listings[(country, what)])
+    monkeypatch.setattr(app.jobs, "_read_page", read_page)
     monkeypatch.setattr(app.jobs, "complete", lambda prompt, max_tokens: "sorry")
 
     deliver([job_nudges], at(12, 8, 0), sender)
 
     text = sender.texts[0]
     assert "Senior AI Engineer" in text
-    assert "Forward Deployed Engineer" in text
+    assert "https://example.com/jobs/19" in text
     assert "Cyma Systems" not in text
     assert "https://www.adzuna.com/land/ad/13" not in text
     assert "apply now" not in text.casefold()
@@ -711,6 +748,6 @@ def test_the_digest_omits_a_us_only_listing(sender, adzuna, monkeypatch):
 
 def test_ranking_fallback_drops_region_locked_listings(monkeypatch):
     monkeypatch.setattr(app.jobs, "complete", lambda prompt, max_tokens: "sorry")
-    jobs = [parse_listing(CYMA_US), parse_listing(REMOTE_FDE), parse_listing(REMOTE_AI)]
+    jobs = [parse_listing(US_ONLY_LOCK), parse_listing(REMOTE_USD_US), parse_listing(REMOTE_FDE), parse_listing(REMOTE_AI)]
     ranked = rank_jobs(jobs, PROFILE)
-    assert [job["id"] for job in ranked] == ["1", "2"]
+    assert [job["id"] for job in ranked] == ["1", "2", "19"]

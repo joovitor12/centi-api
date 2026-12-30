@@ -482,7 +482,6 @@ def _job_posting_requirements(page: str) -> str:
     names: list[str] = []
     for item in _job_posting_items(page):
         names.extend(_place_names(item.get("applicantLocationRequirements")))
-        names.extend(_place_names(item.get("jobLocation")))
     return " ".join(names)
 
 
@@ -608,19 +607,15 @@ def _place_locked(place: str) -> bool:
 def fits_region(job: dict[str, str]) -> bool:
     """Keep a remote listing unless he cannot apply from Recife.
 
-    Worldwide and LATAM roles stay, including USD roles listed outside Brazil.
-    Drop only a region-blocked page or a country lock that excludes him.
+    A US, US-state, or other country label on the Adzuna location is not a lock.
+    Drop only a region-blocked page or an explicit country lock that excludes him.
     """
     blob = _region_blob(job)
     if _UNAVAILABLE_REGION.search(blob):
         return False
-    if _OPEN_REGION.search(blob) or _BRAZIL_PLACE.search(
-        f"{job.get('location', '')} {job.get('area', '')}"
-    ):
+    if _OPEN_REGION.search(blob) or _BRAZIL_PLACE.search(blob) or _LATAM_PLACE.search(blob):
         return True
     if _LOCKED_PHRASE.search(blob):
-        return False
-    if _place_locked(f"{job.get('location', '')} {job.get('area', '')}"):
         return False
     if _place_locked(job.get("requirements", "")):
         return False
@@ -704,8 +699,8 @@ def _rank_prompt(profile: dict[str, Any], jobs: list[dict[str, str]]) -> str:
         "Rank these remote job listings for this matching profile. "
         "Use only the listings and the profile. Do not invent jobs. "
         f"Drop listings whose required experience is clearly above {candidate_years(profile)} years. "
-        "Drop listings he cannot apply to from Recife, including US-only roles. "
-        "Keep remote worldwide or LATAM roles paid in USD. "
+        "Drop listings he cannot apply to from Recife: a region-unavailable page, or an explicit country lock such as US-only. "
+        "Keep remote worldwide, LATAM, and remote USD roles whose location is only labeled US. "
         'Reply with JSON only, shaped as {"ids": ["...", ...]}: ids are listing ids from best match to worst, '
         "including only listings that fit the profile.\n\n"
         f"Profile: {json.dumps({**{key: profile[key] for key in ('roles', 'seniority', 'location', 'regions', 'languages', 'skills') if key in profile}, 'years': candidate_years(profile)})}\n\n"
