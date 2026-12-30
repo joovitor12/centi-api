@@ -1,4 +1,4 @@
-"""Daily remote job digest: Adzuna listings ranked against the stored matching profile."""
+"""Daily remote job digest: Adzuna and other public boards, ranked against the stored matching profile."""
 
 import json
 import re
@@ -11,6 +11,8 @@ from urllib.request import Request, urlopen
 
 from app.clock import at_clock, heading_date, next_midnight
 from app.delivery import Due, Message
+from app import job_sources
+from app.job_sources import official_url
 from app.llm import complete
 from app.tracing import observation
 from db.nudges import (
@@ -267,8 +269,34 @@ def _text(value: Any) -> str:
 
 
 def listing_id(job: dict[str, str]) -> str:
-    """Stable listing id: the Adzuna id when present, otherwise the posting URL."""
+    """Stable listing id: the source id when present, otherwise the posting URL."""
     return (job.get("id") or job.get("link") or "").strip()
+
+
+def canonical_url(url: str) -> str:
+    """Posting URL without tracking params, used to match the same job across sources."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    parsed = urlparse(raw)
+    if not parsed.scheme or not parsed.netloc:
+        return raw.rstrip("/")
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if not key.lower().startswith("utm_")
+    ]
+    path = parsed.path.rstrip("/") or "/"
+    return urlunparse((parsed.scheme.lower(), parsed.netloc.lower(), path, "", urlencode(query), ""))
+
+
+def _url_keys(url: str) -> set[str]:
+    raw = (url or "").strip()
+    keys = {raw} if raw else set()
+    canon = canonical_url(raw)
+    if canon:
+        keys.add(canon)
+    return keys
 
 
 def parse_listing(row: dict[str, Any]) -> Optional[dict[str, str]]:
@@ -320,24 +348,55 @@ def _remembered_jobs() -> tuple[set[str], set[str]]:
 def already_posted(job: dict[str, str], ids: set[str], urls: set[str]) -> bool:
     job_id = listing_id(job)
     link = (job.get("link") or "").strip()
-    return bool((job_id and (job_id in ids or job_id in urls)) or (link and (link in urls or link in ids)))
+    if job_id and (job_id in ids or job_id in urls):
+        return True
+    keys = _url_keys(link)
+    if keys & urls or keys & ids:
+        return True
+    if keys and any(_url_keys(seen) & keys for seen in urls):
+        return True
+    return False
+
+
+def _official_link(job: dict[str, str]) -> bool:
+    return bool(official_url({"link": job.get("link", ""), "description": "", "posting": ""}))
 
 
 def unique_jobs(jobs: list[dict[str, str]]) -> list[dict[str, str]]:
-    """Keep the first listing for each Adzuna id and each posting URL."""
-    seen_ids: set[str] = set()
-    seen_urls: set[str] = set()
+    """Keep one listing for each stable id and each posting URL. Prefer an official ATS URL."""
     unique: list[dict[str, str]] = []
-    for job in jobs:
-        if already_posted(job, seen_ids, seen_urls):
-            continue
+    index_by_id: dict[str, int] = {}
+    index_by_url: dict[str, int] = {}
+
+    def remember(index: int, job: dict[str, str]) -> None:
         job_id = listing_id(job)
-        link = (job.get("link") or "").strip()
         if job_id:
-            seen_ids.add(job_id)
-        if link:
-            seen_urls.add(link)
-        unique.append(job)
+            index_by_id[job_id] = index
+        for key in _url_keys(job.get("link", "")):
+            index_by_url[key] = index
+
+    for job in jobs:
+        job_id = listing_id(job)
+        existing = index_by_id.get(job_id) if job_id else None
+        if existing is None:
+            for key in _url_keys(job.get("link", "")):
+                if key in index_by_url:
+                    existing = index_by_url[key]
+                    break
+        if existing is None:
+            remember(len(unique), job)
+            unique.append(job)
+            continue
+        kept = unique[existing]
+        if _official_link(job) and not _official_link(kept):
+            upgraded = dict(kept)
+            upgraded["link"] = job["link"]
+            if len(job.get("description", "")) > len(kept.get("description", "")):
+                upgraded["description"] = job["description"]
+            if job.get("posting") and not kept.get("posting"):
+                upgraded["posting"] = job["posting"]
+            unique[existing] = upgraded
+            remember(existing, upgraded)
     return unique
 
 
@@ -430,6 +489,10 @@ def _brazil_details_url(job: dict[str, str]) -> str:
 def _posting_urls(job: dict[str, str] | str) -> list[str]:
     link = job if isinstance(job, str) else job.get("link", "")
     urls: list[str] = []
+    if isinstance(job, dict):
+        official = official_url(job)
+        if official:
+            urls.append(official)
     details = _adzuna_details_url(link)
     if details:
         urls.append(details)
@@ -555,6 +618,7 @@ def full_posting(job: dict[str, str]) -> str:
 
 def with_full_posting(job: dict[str, str]) -> dict[str, str]:
     """Attach the full posting and page text when they can be read. Fetch failures keep the snippet."""
+    job = job_sources.enrich_official(job)
     if job.get("posting") and job.get("page"):
         return job
     pages = _read_listing_pages(job)
@@ -711,29 +775,48 @@ def keyword_score(job: dict[str, str], profile: dict[str, Any]) -> int:
     return score
 
 
-def search_jobs(profile: dict[str, Any]) -> list[dict[str, str]]:
-    posted_ids, posted_urls = _remembered_jobs()
-    seen_ids: set[str] = set()
-    seen_urls: set[str] = set()
+def _adzuna_listings(profile: dict[str, Any]) -> list[dict[str, str]]:
     found: list[dict[str, str]] = []
     for country in ADZUNA_COUNTRIES:
         for role in profile.get("roles") or []:
             for row in _adzuna(country, str(role)):
                 job = parse_listing(row)
-                if job is None or already_posted(job, seen_ids, seen_urls):
-                    continue
-                job_id = listing_id(job)
-                if job_id:
-                    seen_ids.add(job_id)
-                if job.get("link"):
-                    seen_urls.add(job["link"])
-                if already_posted(job, posted_ids, posted_urls):
-                    continue
-                if not fits_listing(job, profile):
-                    continue
-                job = with_full_posting(job)
-                if fits_region(job) and fits_experience(job, profile):
+                if job is not None:
                     found.append(job)
+    return found
+
+
+def search_jobs(profile: dict[str, Any]) -> list[dict[str, str]]:
+    posted_ids, posted_urls = _remembered_jobs()
+    listings: list[dict[str, str]] = []
+    successes = 0
+    try:
+        listings.extend(_adzuna_listings(profile))
+        successes += 1
+    except Exception as error:
+        log_error(f"Adzuna search failed: {error}")
+    for name, attr in (
+        ("Get on Board", "fetch_getonboard"),
+        ("Remotive", "fetch_remotive"),
+        ("Himalayas", "fetch_himalayas"),
+        ("We Work Remotely", "fetch_wwr"),
+    ):
+        try:
+            listings.extend(getattr(job_sources, attr)(profile))
+            successes += 1
+        except Exception as error:
+            log_error(f"{name} search failed: {error}")
+    if successes == 0:
+        raise JobsError("Job search failed")
+    found: list[dict[str, str]] = []
+    for job in unique_jobs([job_sources.enrich_official(job) for job in listings]):
+        if already_posted(job, posted_ids, posted_urls):
+            continue
+        if not fits_listing(job, profile):
+            continue
+        job = with_full_posting(job)
+        if fits_region(job) and fits_experience(job, profile):
+            found.append(job)
     return found
 
 
@@ -822,7 +905,11 @@ def compose_job_digest(now: datetime) -> Message:
         with observation(
             "fetch-jobs",
             as_type="retriever",
-            input={"countries": list(ADZUNA_COUNTRIES), "roles": profile.get("roles")},
+            input={
+                "countries": list(ADZUNA_COUNTRIES),
+                "roles": profile.get("roles"),
+                "sources": ["Adzuna", "Get on Board", "Remotive", "Himalayas", "We Work Remotely"],
+            },
         ) as step:
             found = search_jobs(profile)
             step.update(output=[{"id": job["id"], "title": job["title"]} for job in found])
