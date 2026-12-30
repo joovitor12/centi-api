@@ -100,6 +100,11 @@ def _ensure(connection: sqlite3.Connection, path: Path) -> None:
                 retry_at TEXT,
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS seen_jobs (
+                id TEXT PRIMARY KEY,
+                url TEXT NOT NULL,
+                sent_at TEXT NOT NULL
+            );
             """
         )
         connection.execute("UPDATE reminders SET status = 'pending' WHERE status = 'sending'")
@@ -278,6 +283,37 @@ def remove_theme(named: str) -> str:
         theme = str(_one_match(rows, named, lambda row: str(row["name"]))["name"])
         connection.execute("DELETE FROM themes WHERE name = ?", (theme,))
     return theme
+
+
+def seen_job_keys() -> tuple[set[str], set[str]]:
+    """Adzuna ids (or posting URLs used as ids) and posting URLs already sent in a Job digest."""
+    with connect() as connection:
+        rows = connection.execute("SELECT id, url FROM seen_jobs").fetchall()
+    ids = {str(row["id"]) for row in rows if row["id"]}
+    urls = {str(row["url"]) for row in rows if row["url"]}
+    return ids, urls
+
+
+def remember_seen_jobs(jobs: list[tuple[str, str]], sent_at: Optional[datetime] = None) -> None:
+    """Record listings that a Job digest posted to Slack. Duplicate ids are ignored."""
+    stamp = (sent_at or _now()).isoformat(timespec="seconds")
+    rows = [(job_id, url, stamp) for job_id, url in jobs if job_id]
+    if not rows:
+        return
+    with connect() as connection:
+        connection.executemany(
+            "INSERT OR IGNORE INTO seen_jobs (id, url, sent_at) VALUES (?, ?, ?)",
+            rows,
+        )
+
+
+def sent_job_digest_texts() -> list[str]:
+    """Bodies of Job digests that already went to Slack. Used to seed seen jobs after upgrade."""
+    with connect() as connection:
+        rows = connection.execute(
+            "SELECT text FROM deliveries WHERE key LIKE 'jobs:%' AND status = 'sent' AND text IS NOT NULL"
+        ).fetchall()
+    return [str(row["text"]) for row in rows]
 
 
 def get_setting(key: str) -> Optional[str]:
