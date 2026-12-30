@@ -116,6 +116,58 @@ _WORD_YEARS = re.compile(
     re.I,
 )
 _OPTIONAL_YEARS = re.compile(r"\b(preferred|nice[- ]to[- ]have|bonus)\b", re.I)
+_UNAVAILABLE_REGION = re.compile(
+    r"not available in your region|"
+    r"n[aã]o est[aá] dispon[ií]vel (?:na |em )?(?:sua |a sua )?regi[aã]o|"
+    r"indispon[ií]vel (?:na|para a) sua regi[aã]o",
+    re.I,
+)
+_OPEN_REGION = re.compile(
+    r"\b(worldwide|world[- ]wide|anywhere in the world|globally|global remote|"
+    r"latam|latin america|south america)\b",
+    re.I,
+)
+_BRAZIL_PLACE = re.compile(r"\b(brazil|brasil)\b", re.I)
+_LATAM_PLACE = re.compile(
+    r"\b(mexico|méxico|argentina|colombia|chile|peru|perú|uruguay|paraguay|bolivia|"
+    r"ecuador|venezuela|costa rica|panama|guatemala|honduras|el salvador|nicaragua|"
+    r"dominican republic|puerto rico)\b",
+    re.I,
+)
+_LOCKED_PHRASE = re.compile(
+    r"\b("
+    r"(?:us|usa|u\.s\.a?|united states)[- ]only|"
+    r"only (?:open )?(?:to|for|in) (?:candidates? )?(?:in |from )?(?:the )?(?:us|usa|u\.s\.|united states)|"
+    r"must (?:be )?(?:located|based|reside|live) in (?:the )?(?:us|usa|u\.s\.|united states)|"
+    r"(?:authorized|eligible) to work in (?:the )?(?:us|usa|u\.s\.|united states)|"
+    r"(?:us|u\.s\.) work authorization|"
+    r"north america only|"
+    r"(?:uk|united kingdom|canada|eu|europe|emea)[- ]only"
+    r")\b",
+    re.I,
+)
+_EXCLUDING_PLACE = re.compile(
+    r"\b("
+    r"us|usa|u\.s\.a?|united states|"
+    r"uk|united kingdom|england|scotland|wales|"
+    r"canada|australia|germany|france|spain|italy|india|ireland|"
+    r"netherlands|poland|portugal|new zealand|singapore|south africa|"
+    r"north america|europe|emea|\beu\b"
+    r")\b",
+    re.I,
+)
+_US_STATE = re.compile(
+    r"\b(alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|"
+    r"florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|"
+    r"maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|"
+    r"nebraska|nevada|new hampshire|new jersey|new mexico|new york|north carolina|"
+    r"north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|"
+    r"south dakota|tennessee|texas|utah|vermont|virginia|washington|west virginia|"
+    r"wisconsin|wyoming|district of columbia)\b"
+    r"|,\s*(?:A[LKZR]|C[AOT]|D[CE]|FL|GA|HI|I[ADLN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|"
+    r"O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[AT]|W[AIVY])\b",
+    re.I,
+)
 _WORD_YEAR_VALUE = {
     "one": 1,
     "two": 2,
@@ -209,7 +261,13 @@ def parse_listing(row: dict[str, Any]) -> Optional[dict[str, str]]:
         host = link.split("://", 1)[1].split("/", 1)[0].split(":", 1)[0].lower()
     if _LINKEDIN.search(host):
         return None
-    location = _text(row.get("location"))
+    location_value = row.get("location")
+    location = _text(location_value)
+    area = ""
+    if isinstance(location_value, dict):
+        parts = location_value.get("area") or []
+        if isinstance(parts, list):
+            area = ", ".join(str(part).strip() for part in parts if str(part).strip())
     company = _text(row.get("company"))
     description = _text(row.get("description"))
     return {
@@ -217,6 +275,7 @@ def parse_listing(row: dict[str, Any]) -> Optional[dict[str, str]]:
         "title": title,
         "company": company,
         "location": location,
+        "area": area,
         "link": link,
         "description": description,
     }
@@ -292,7 +351,7 @@ def remember_posted_jobs(day: date) -> None:
 
 
 def _blob(job: dict[str, str]) -> str:
-    return " ".join(job.get(key, "") for key in ("title", "company", "location", "description"))
+    return " ".join(job.get(key, "") for key in ("title", "company", "location", "area", "description"))
 
 
 def candidate_years(profile: dict[str, Any]) -> float:
@@ -329,11 +388,35 @@ def _adzuna_details_url(link: str) -> str:
     return urlunparse((parsed.scheme or "https", parsed.netloc, f"/details/{match.group(1)}", "", urlencode(query), ""))
 
 
-def _posting_urls(link: str) -> list[str]:
+def _adzuna_ad_id(job: dict[str, str]) -> str:
+    link = job.get("link", "")
+    parsed = urlparse(link)
+    if _ADZUNA_HOST.search(parsed.hostname or ""):
+        match = _ADZUNA_LAND.match(parsed.path) or _ADZUNA_DETAILS.match(parsed.path)
+        if match:
+            return match.group(1)
+    job_id = listing_id(job)
+    return job_id if job_id.isdigit() else ""
+
+
+def _brazil_details_url(job: dict[str, str]) -> str:
+    """Brazil Adzuna details page, which is what a candidate in Recife opens."""
+    ad_id = _adzuna_ad_id(job)
+    if not ad_id:
+        return ""
+    return f"https://www.adzuna.com.br/details/{ad_id}?utm_medium=api"
+
+
+def _posting_urls(job: dict[str, str] | str) -> list[str]:
+    link = job if isinstance(job, str) else job.get("link", "")
     urls: list[str] = []
     details = _adzuna_details_url(link)
     if details:
         urls.append(details)
+    if isinstance(job, dict):
+        brazil = _brazil_details_url(job)
+        if brazil and brazil not in urls:
+            urls.append(brazil)
     if link and link not in urls:
         urls.append(link)
     return urls
@@ -353,7 +436,8 @@ def _ld_items(payload: Any) -> list[Any]:
     return []
 
 
-def _job_posting_text(page: str) -> str:
+def _job_posting_items(page: str) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
     for match in _LD_JSON.finditer(page):
         try:
             payload = json.loads(match.group(1))
@@ -364,12 +448,42 @@ def _job_posting_text(page: str) -> str:
                 continue
             kind = item.get("@type")
             types = kind if isinstance(kind, list) else [kind]
-            if not any(str(entry) == "JobPosting" for entry in types):
-                continue
-            text = _plain_text(str(item.get("description") or ""))
-            if text:
-                return text
+            if any(str(entry) == "JobPosting" for entry in types):
+                items.append(item)
+    return items
+
+
+def _job_posting_text(page: str) -> str:
+    for item in _job_posting_items(page):
+        text = _plain_text(str(item.get("description") or ""))
+        if text:
+            return text
     return ""
+
+
+def _place_names(value: Any) -> list[str]:
+    names: list[str] = []
+    if isinstance(value, list):
+        for item in value:
+            names.extend(_place_names(item))
+        return names
+    if isinstance(value, dict):
+        for key in ("name", "addressCountry", "addressRegion", "addressLocality"):
+            if value.get(key):
+                names.extend(_place_names(value.get(key)))
+        if value.get("address"):
+            names.extend(_place_names(value.get("address")))
+        return names
+    text = str(value or "").strip()
+    return [text] if text else []
+
+
+def _job_posting_requirements(page: str) -> str:
+    names: list[str] = []
+    for item in _job_posting_items(page):
+        names.extend(_place_names(item.get("applicantLocationRequirements")))
+        names.extend(_place_names(item.get("jobLocation")))
+    return " ".join(names)
 
 
 def _usable_posting(text: str) -> bool:
@@ -392,16 +506,22 @@ def _read_page(url: str) -> str:
     return raw.decode(charset, "replace")
 
 
+def _read_listing_pages(job: dict[str, str]) -> list[str]:
+    pages: list[str] = []
+    for url in _posting_urls(job):
+        try:
+            pages.append(_read_page(url))
+        except Exception:
+            continue
+    return pages
+
+
 def full_posting(job: dict[str, str]) -> str:
     """Full posting text from Adzuna or the redirect page, or empty if it cannot be read."""
     snippet = job.get("description", "")
     if len(snippet) > ADZUNA_SNIPPET_CHARS and not snippet.endswith(("...", "…")):
         return snippet
-    for url in _posting_urls(job.get("link", "")):
-        try:
-            page = _read_page(url)
-        except Exception:
-            continue
+    for page in _read_listing_pages(job):
         posting = _job_posting_text(page)
         text = posting or _plain_text(page)
         if _usable_posting(text) and (posting or len(text) > len(snippet)):
@@ -410,14 +530,40 @@ def full_posting(job: dict[str, str]) -> str:
 
 
 def with_full_posting(job: dict[str, str]) -> dict[str, str]:
-    """Attach the full posting when it can be read. Fetch failures keep the snippet."""
-    if job.get("posting"):
+    """Attach the full posting and page text when they can be read. Fetch failures keep the snippet."""
+    if job.get("posting") and job.get("page"):
         return job
-    text = full_posting(job)
-    if not text:
-        return job
+    pages = _read_listing_pages(job)
+    if not pages:
+        if job.get("posting"):
+            return job
+        text = full_posting(job)
+        if not text:
+            return job
+        enriched = dict(job)
+        enriched["posting"] = text
+        return enriched
     enriched = dict(job)
-    enriched["posting"] = text
+    page_text = " ".join(_plain_text(page) for page in pages if page)
+    if page_text:
+        enriched["page"] = page_text
+    requirements = " ".join(part for part in (_job_posting_requirements(page) for page in pages) if part)
+    if requirements:
+        enriched["requirements"] = requirements
+    if not enriched.get("posting"):
+        snippet = job.get("description", "")
+        posting = ""
+        if len(snippet) > ADZUNA_SNIPPET_CHARS and not snippet.endswith(("...", "…")):
+            posting = snippet
+        else:
+            for page in pages:
+                extracted = _job_posting_text(page)
+                text = extracted or _plain_text(page)
+                if _usable_posting(text) and (extracted or len(text) > len(snippet)):
+                    posting = text
+                    break
+        if posting:
+            enriched["posting"] = posting
     return enriched
 
 
@@ -442,6 +588,45 @@ def fits_experience(job: dict[str, str], profile: dict[str, Any]) -> bool:
     return needed is None or needed <= candidate_years(profile)
 
 
+def _region_blob(job: dict[str, str]) -> str:
+    return " ".join(
+        job.get(key, "")
+        for key in ("title", "location", "area", "description", "posting", "page", "requirements")
+    )
+
+
+def _place_open_to_brazil(place: str) -> bool:
+    return bool(_OPEN_REGION.search(place) or _BRAZIL_PLACE.search(place) or _LATAM_PLACE.search(place))
+
+
+def _place_locked(place: str) -> bool:
+    if not place.strip() or _place_open_to_brazil(place):
+        return False
+    return bool(_EXCLUDING_PLACE.search(place) or _US_STATE.search(place))
+
+
+def fits_region(job: dict[str, str]) -> bool:
+    """Keep a remote listing unless he cannot apply from Recife.
+
+    Worldwide and LATAM roles stay, including USD roles listed outside Brazil.
+    Drop only a region-blocked page or a country lock that excludes him.
+    """
+    blob = _region_blob(job)
+    if _UNAVAILABLE_REGION.search(blob):
+        return False
+    if _OPEN_REGION.search(blob) or _BRAZIL_PLACE.search(
+        f"{job.get('location', '')} {job.get('area', '')}"
+    ):
+        return True
+    if _LOCKED_PHRASE.search(blob):
+        return False
+    if _place_locked(f"{job.get('location', '')} {job.get('area', '')}"):
+        return False
+    if _place_locked(job.get("requirements", "")):
+        return False
+    return True
+
+
 def fits_listing(job: dict[str, str], profile: dict[str, Any]) -> bool:
     title = job.get("title", "")
     blob = _blob(job)
@@ -463,7 +648,7 @@ def fits_listing(job: dict[str, str], profile: dict[str, Any]) -> bool:
 
 
 def is_match(job: dict[str, str], profile: dict[str, Any]) -> bool:
-    return fits_listing(job, profile) and fits_experience(job, profile)
+    return fits_listing(job, profile) and fits_region(job) and fits_experience(job, profile)
 
 
 def keyword_score(job: dict[str, str], profile: dict[str, Any]) -> int:
@@ -504,7 +689,7 @@ def search_jobs(profile: dict[str, Any]) -> list[dict[str, str]]:
                 if not fits_listing(job, profile):
                     continue
                 job = with_full_posting(job)
-                if fits_experience(job, profile):
+                if fits_region(job) and fits_experience(job, profile):
                     found.append(job)
     return found
 
@@ -519,6 +704,8 @@ def _rank_prompt(profile: dict[str, Any], jobs: list[dict[str, str]]) -> str:
         "Rank these remote job listings for this matching profile. "
         "Use only the listings and the profile. Do not invent jobs. "
         f"Drop listings whose required experience is clearly above {candidate_years(profile)} years. "
+        "Drop listings he cannot apply to from Recife, including US-only roles. "
+        "Keep remote worldwide or LATAM roles paid in USD. "
         'Reply with JSON only, shaped as {"ids": ["...", ...]}: ids are listing ids from best match to worst, '
         "including only listings that fit the profile.\n\n"
         f"Profile: {json.dumps({**{key: profile[key] for key in ('roles', 'seniority', 'location', 'regions', 'languages', 'skills') if key in profile}, 'years': candidate_years(profile)})}\n\n"
@@ -556,7 +743,7 @@ def _rank_ids(raw: str) -> list[str]:
 
 
 def rank_jobs(jobs: list[dict[str, str]], profile: dict[str, Any]) -> list[dict[str, str]]:
-    eligible = [job for job in jobs if fits_experience(job, profile)]
+    eligible = [job for job in jobs if fits_region(job) and fits_experience(job, profile)]
     scored = sorted(eligible, key=lambda job: keyword_score(job, profile), reverse=True)
     if not scored:
         return []
