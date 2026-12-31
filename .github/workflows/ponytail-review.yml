@@ -1,0 +1,54 @@
+name: ponytail-review
+
+on:
+  pull_request:
+  # After this workflow is on main, pull_request_target runs the base-branch
+  # copy. pull_request uses the PR's workflow file, so it must not get secrets.
+  pull_request_target:
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: ponytail-review-${{ github.event.pull_request.number }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted
+          fetch-depth: 1
+      - name: Find trusted review script
+        id: trusted
+        run: |
+          if [ -f trusted/.github/scripts/ponytail_review.py ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "Trusted review script is not on the base branch yet."
+          fi
+      - uses: actions/checkout@v7
+        if: steps.trusted.outputs.present == 'true' && github.event_name == 'pull_request_target'
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          fetch-depth: 0
+          persist-credentials: false
+      - run: git fetch --no-tags origin ${{ github.event.pull_request.base.sha }}
+        if: steps.trusted.outputs.present == 'true' && github.event_name == 'pull_request_target'
+        working-directory: pr
+      - run: python3 "${GITHUB_WORKSPACE}/trusted/.github/scripts/ponytail_review.py"
+        if: steps.trusted.outputs.present == 'true' && github.event_name == 'pull_request_target'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          REPO_ROOT: ${{ github.workspace }}/pr
