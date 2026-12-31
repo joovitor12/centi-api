@@ -32,6 +32,7 @@ INSTRUCTIONS = (
     "An evening summary is sent on its own. Change its time with set_evening_time only when the user asks. "
     "To cancel, call list_reminders and then cancel_reminder with the id. "
     "Loose notes have no clock time. When the user says to note, jot, or remember a task, call note once per item. "
+    "After a meeting, when the user says what was agreed, call note once per action. "
     "If they name a day, pass due as YYYY-MM-DD or a weekday such as sexta. "
     "The note stays open until finish_note, appears in the morning briefing and the evening summary, and Centi chases it in Slack "
     "on that day and each day after until it is done. "

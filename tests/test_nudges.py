@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta
 import pytest
 
 import app.briefing
+import app.meeting_notes
 import app.meeting_prep
 from app.delivery import deliver
 from app.nudge_loop import JOBS
@@ -17,6 +18,7 @@ from tools.nudges import NudgeTools
 def no_calendar(monkeypatch):
     monkeypatch.setattr(app.briefing, "_calendar_lines", lambda now, day=None: ["• Nothing scheduled."])
     monkeypatch.setattr(app.meeting_prep, "_events_soon", lambda now: [])
+    monkeypatch.setattr(app.meeting_notes, "_events_today", lambda now: [])
 
 
 def test_briefing_lists_due_notes_and_chase_covers_only_later_ones(sender):

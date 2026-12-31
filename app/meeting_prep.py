@@ -27,10 +27,14 @@ def event_key(event: dict[str, Any]) -> str:
     return f"{event.get('id') or event.get('summary')}|{start}"
 
 
-def is_due(event: dict[str, Any], now: datetime) -> bool:
+def skip_event(event: dict[str, Any]) -> bool:
     if event.get("status") == "cancelled" or _declined(event):
-        return False
-    if event.get("eventType") in SKIP_TYPES:
+        return True
+    return event.get("eventType") in SKIP_TYPES
+
+
+def is_due(event: dict[str, Any], now: datetime) -> bool:
+    if skip_event(event):
         return False
     start = event_time(event)
     if start is None:
