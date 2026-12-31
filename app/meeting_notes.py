@@ -3,11 +3,15 @@ from typing import Any, Optional
 
 from app.clock import next_midnight
 from app.delivery import Due, Message
-from app.meeting_prep import event_key, skip_event
+from app.llm import complete
+from app.meeting_prep import _people, event_key, skip_event
 from tools.google_account import calendar_events, event_time
+
+from agno.utils.log import log_error
 
 REFRESH = timedelta(minutes=5)
 # shortcut: a day with more than 50 events can miss a Meeting notes Nudge, raise the limit when that happens.
+FALLBACK_QUESTION = "How did it go?"
 
 _window: Optional[tuple[datetime, datetime, list[dict[str, Any]]]] = None
 
@@ -21,9 +25,42 @@ def is_due(event: dict[str, Any], now: datetime) -> bool:
     return end <= now
 
 
+def _details(event: dict[str, Any]) -> str:
+    title = event.get("summary") or "(no title)"
+    lines = [f"Title: {title}"]
+    description = " ".join(str(event.get("description") or "").split())
+    if description:
+        lines.append(f"Description: {description[:500]}")
+    people = _people(event)
+    if people:
+        lines.append(f"Attendees: {people}")
+    return "\n".join(lines)
+
+
+def _prompt(event: dict[str, Any]) -> str:
+    return (
+        "A calendar event just ended. Ask the user one short question about it, in English. "
+        "Read the event and pick a question that fits. A work meeting can ask what was agreed. "
+        "A practice, appointment, or personal event should ask something that fits, such as how it went. "
+        "Do not invent details. Reply with the question only.\n\n"
+        f"{_details(event)}"
+    )
+
+
+def _question(event: dict[str, Any]) -> str:
+    try:
+        raw = complete(_prompt(event), max_tokens=80)
+    except Exception as error:
+        log_error(f"Meeting notes question failed: {error}")
+        return FALLBACK_QUESTION
+    text = (raw or "").strip()
+    line = text.splitlines()[0].strip().strip("\"'") if text else ""
+    return line or FALLBACK_QUESTION
+
+
 def compose_notes(event: dict[str, Any]) -> str:
     title = event.get("summary") or "(no title)"
-    return f"{title} ended. What was agreed?"
+    return f"{title} ended. {_question(event)}"
 
 
 def _events_today(now: datetime) -> list[dict[str, Any]]:

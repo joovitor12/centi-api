@@ -34,6 +34,7 @@ def calendar(monkeypatch):
 
     monkeypatch.setattr(app.meeting_notes, "_window", None)
     monkeypatch.setattr(app.meeting_notes, "calendar_events", calendar_events)
+    monkeypatch.setattr(app.meeting_notes, "complete", lambda prompt, max_tokens=700: "What was agreed?")
     return events
 
 
@@ -98,9 +99,56 @@ def test_a_user_reply_becomes_notes_through_the_existing_note_path():
     assert notes[0]["text"] == "Send Ana the deck"
 
 
+def test_the_follow_up_question_fits_the_event_and_survives_an_llm_failure(sender, calendar, monkeypatch):
+    def complete(prompt, max_tokens=700):
+        if "Design review" in prompt:
+            assert "Ana" in prompt
+            return "What was agreed?"
+        if "Beach volleyball practice" in prompt:
+            assert "Bring water" in prompt
+            return "How did it go?"
+        raise AssertionError(prompt)
+
+    monkeypatch.setattr(app.meeting_notes, "complete", complete)
+    calendar[:] = [
+        _event(attendees=[{"displayName": "Ana"}]),
+        _event(
+            id="e2",
+            summary="Beach volleyball practice",
+            description="Bring water",
+            start={"dateTime": "2026-12-12T16:00:00-03:00"},
+            end={"dateTime": "2026-12-12T17:00:00-03:00"},
+        ),
+    ]
+    deliver([notes_nudges], at(12, 18, 0), sender)
+
+    assert sender.texts == [
+        "Design review ended. What was agreed?",
+        "Beach volleyball practice ended. How did it go?",
+    ]
+
+    def boom(prompt, max_tokens=700):
+        raise RuntimeError("model down")
+
+    monkeypatch.setattr(app.meeting_notes, "_window", None)
+    monkeypatch.setattr(app.meeting_notes, "complete", boom)
+    calendar[:] = [
+        _event(
+            id="e3",
+            summary="Dentist",
+            start={"dateTime": "2026-12-12T17:00:00-03:00"},
+            end={"dateTime": "2026-12-12T17:30:00-03:00"},
+        )
+    ]
+    deliver([notes_nudges], at(12, 18, 1), sender)
+
+    assert sender.texts[-1] == "Dentist ended. How did it go?"
+    assert "What was agreed?" not in sender.texts[-1]
+
+
 def test_the_agent_is_told_to_save_agreements_as_notes_not_invented_memory():
-    assert "what was agreed" in CENTI
-    assert "save each action as a loose note" in CENTI
+    assert "a question that fits that event" in CENTI
+    assert "save each action they name as a loose note" in CENTI
     assert "Do not invent agreements the user did not state." in CENTI
     assert "call note once per action" in INSTRUCTIONS
     assert "Do not store tasks; those belong in notes." in MEMORY_INSTRUCTIONS
