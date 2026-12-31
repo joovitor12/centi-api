@@ -208,13 +208,7 @@ def add_note(note_id: str, text: str, due_on: Optional[str] = None) -> None:
 
 def open_notes() -> list[dict[str, Any]]:
     with connect() as connection:
-        rows = connection.execute(
-            """
-            SELECT id, text, created_at, due_on FROM notes
-            WHERE status = 'open'
-            ORDER BY CASE WHEN due_on IS NULL THEN 1 ELSE 0 END, due_on, created_at
-            """
-        ).fetchall()
+        rows = _open_rows(connection)
     return [dict(row) for row in rows]
 
 
@@ -241,17 +235,55 @@ def mark_chased(note_id: str, today) -> None:
         )
 
 
+def _open_rows(connection: sqlite3.Connection) -> list[sqlite3.Row]:
+    return connection.execute(
+        """
+        SELECT id, text, created_at, due_on FROM notes
+        WHERE status = 'open'
+        ORDER BY CASE WHEN due_on IS NULL THEN 1 ELSE 0 END, due_on, created_at
+        """
+    ).fetchall()
+
+
+def _match_open(rows: list[sqlite3.Row], named: str) -> sqlite3.Row:
+    """Id, exact text, a 1-based index in the open list, then a unique text part."""
+    by_id = [row for row in rows if row["id"] == named]
+    if by_id:
+        return by_id[0]
+    folded = named.casefold()
+    exact = [row for row in rows if str(row["text"]).casefold() == folded]
+    if exact:
+        return exact[0]
+    if named.isdigit():
+        index = int(named)
+        if 1 <= index <= len(rows):
+            return rows[index - 1]
+        raise NoMatch(f"Nothing matches {named}.")
+    return _one_match(rows, named, lambda row: str(row["text"]))
+
+
 def finish_note(named: str) -> dict[str, Any]:
-    """Close the open Note with this id, or the one open Note whose text matches. Raises NoMatch."""
+    """Close the open Note with this id, list number, or matching text. Raises NoMatch."""
     with connect() as connection:
-        rows = connection.execute("SELECT id, text FROM notes WHERE status = 'open'").fetchall()
-        by_id = [row for row in rows if row["id"] == named]
-        note = by_id[0] if by_id else _one_match(rows, named, lambda row: str(row["text"]))
+        note = _match_open(_open_rows(connection), named)
         connection.execute(
             "UPDATE notes SET status = 'done', done_at = ? WHERE id = ?",
             (_now().isoformat(timespec="seconds"), note["id"]),
         )
     return dict(note)
+
+
+def postpone_note(named: str, due_on: str) -> dict[str, Any]:
+    """Keep the Note open and move its due day. Raises NoMatch."""
+    with connect() as connection:
+        note = _match_open(_open_rows(connection), named)
+        connection.execute(
+            "UPDATE notes SET due_on = ? WHERE id = ? AND status = 'open'",
+            (due_on, note["id"]),
+        )
+    found = dict(note)
+    found["due_on"] = due_on
+    return found
 
 
 def list_themes() -> list[str]:

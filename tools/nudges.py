@@ -15,6 +15,7 @@ from db.nudges import (
     get_setting,
     open_notes,
     pending_reminders,
+    postpone_note as postpone_stored,
     set_setting,
 )
 
@@ -27,13 +28,15 @@ INSTRUCTIONS = (
     "The message is the text Centi should send. "
     "Do not create a calendar event for a reminder unless the user also wants it on the calendar. "
     "A morning briefing is sent on its own. Change its time with set_briefing_time only when the user asks. "
+    "An evening summary is sent on its own. Change its time with set_evening_time only when the user asks. "
     "To cancel, call list_reminders and then cancel_reminder with the id. "
     "Loose notes have no clock time. When the user says to note, jot, or remember a task, call note once per item. "
     "If they name a day, pass due as YYYY-MM-DD or a weekday such as sexta. "
-    "The note stays open until finish_note, appears in the morning briefing, and Centi chases it in Slack "
+    "The note stays open until finish_note, appears in the morning briefing and the evening summary, and Centi chases it in Slack "
     "on that day and each day after until it is done. "
     "A clock time still uses remind, not note. "
-    "When the user says an item is done or should be dropped, call list_notes if you need the id, then finish_note. "
+    "When the user says an item is done or should be dropped, call finish_note with the id, the list number from the evening summary, or enough of the note text. "
+    "When the user postpones a note, call postpone_note. Leave due empty to move it to tomorrow, or pass the day they named. "
     "Do not create a calendar event for a loose note, and do not store that task only in long-term memory."
 )
 
@@ -111,6 +114,10 @@ def briefing_at() -> str:
     return daily_time(get_setting("briefing_at"), "CENTI_BRIEFING_AT")
 
 
+def evening_at() -> str:
+    return daily_time(get_setting("evening_at"), "CENTI_EVENING_AT", "18:00")
+
+
 class NudgeTools(Toolkit):
     def __init__(self) -> None:
         super().__init__(name="nudges", instructions=INSTRUCTIONS, add_instructions=True, tools=[])
@@ -118,9 +125,11 @@ class NudgeTools(Toolkit):
         self.register(self.list_reminders)
         self.register(self.cancel_reminder)
         self.register(self.set_briefing_time)
+        self.register(self.set_evening_time)
         self.register(self.note)
         self.register(self.list_notes)
         self.register(self.finish_note)
+        self.register(self.postpone_note)
 
     def remind(self, when: str, message: str) -> str:
         """Send a Slack message at a specific time.
@@ -156,7 +165,7 @@ class NudgeTools(Toolkit):
                     "message": row["message"],
                 }
             )
-        return json.dumps({"reminders": items, "briefing_at": briefing_at()})
+        return json.dumps({"reminders": items, "briefing_at": briefing_at(), "evening_at": evening_at()})
 
     def cancel_reminder(self, reminder_id: str) -> str:
         """Cancel a Slack reminder that has not been sent.
@@ -179,6 +188,18 @@ class NudgeTools(Toolkit):
             return json.dumps({"error": "Use 24-hour HH:MM, such as 08:00."})
         set_setting("briefing_at", normalized)
         return json.dumps({"briefing_at": normalized, "timezone": ZONE.key})
+
+    def set_evening_time(self, time: str) -> str:
+        """Change the daily Slack evening summary time.
+
+        Args:
+            time (str): 24-hour clock time in America/Sao_Paulo, such as 18:00.
+        """
+        normalized = parse_clock(time)
+        if not normalized:
+            return json.dumps({"error": "Use 24-hour HH:MM, such as 18:00."})
+        set_setting("evening_at", normalized)
+        return json.dumps({"evening_at": normalized, "timezone": ZONE.key})
 
     def note(self, text: str, due: str = "") -> str:
         """Save a loose note. It stays open until the user finishes it. A due day makes Centi chase it in Slack from that day on.
@@ -206,10 +227,10 @@ class NudgeTools(Toolkit):
         return json.dumps({"notes": items})
 
     def finish_note(self, note_id: str) -> str:
-        """Mark a loose note done so it leaves the open list and the morning briefing.
+        """Mark a loose note done so it leaves the open list, the morning briefing, and the evening summary.
 
         Args:
-            note_id (str): The id from note or list_notes, or enough of the note text to match one open note.
+            note_id (str): The id from note or list_notes, the number from the evening summary, or enough of the note text to match one open note.
         """
         key = note_id.strip()
         if not key:
@@ -221,3 +242,25 @@ class NudgeTools(Toolkit):
                 return json.dumps({"error": "More than one open note matches. Finish one by id.", "notes": error.candidates})
             return json.dumps({"error": f"No open note matches {key}."})
         return json.dumps({"finished": note["id"], "text": note["text"]})
+
+    def postpone_note(self, note_id: str, due: str = "") -> str:
+        """Keep a loose note open and move its due day. Chase follows the new day.
+
+        Args:
+            note_id (str): The id from note or list_notes, the number from the evening summary, or enough of the note text to match one open note.
+            due (str): The new due day. YYYY-MM-DD, a weekday such as sexta, today, or tomorrow. Empty means tomorrow.
+        """
+        key = note_id.strip()
+        if not key:
+            return json.dumps({"error": "Say which note to postpone."})
+        try:
+            due_on = parse_due(due or "tomorrow")
+        except ValueError as error:
+            return json.dumps({"error": str(error)})
+        try:
+            note = postpone_stored(key, due_on or "")
+        except NoMatch as error:
+            if error.candidates:
+                return json.dumps({"error": "More than one open note matches. Postpone one by id.", "notes": error.candidates})
+            return json.dumps({"error": f"No open note matches {key}."})
+        return json.dumps({"postponed": note["id"], "text": note["text"], "due_on": note["due_on"]})

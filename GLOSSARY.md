@@ -7,7 +7,7 @@ Centi is a personal assistant that lives in a Slack direct message: it keeps the
 ### Nudges
 
 **Nudge**:
-A message Centi sends on its own, without being asked. Every **Reminder**, **Briefing**, **Chase**, **Meeting prep**, **Newsletter**, **Inbox summary** and **Job digest** is a Nudge.
+A message Centi sends on its own, without being asked. Every **Reminder**, **Briefing**, **Chase**, **Evening summary**, **Meeting prep**, **Newsletter**, **Inbox summary** and **Job digest** is a Nudge.
 _Avoid_: notification, push, proactive message
 
 **Reminder**:
@@ -21,6 +21,10 @@ _Avoid_: morning summary, daily report
 **Chase**:
 A **Nudge** listing **Notes** that became due after today's **Briefing** went out.
 _Avoid_: follow-up, nag
+
+**Evening summary**:
+The evening **Nudge**, sent at **Evening time**: open **Notes**, **Notes** due today or tomorrow, and tomorrow's calendar.
+_Avoid_: evening briefing, daily wrap-up
 
 **Meeting prep**:
 A **Nudge** sent shortly before a calendar event, with who is in it, how to join, and what **Memory** holds about it.
@@ -44,6 +48,9 @@ The moment after which an undelivered **Nudge** is dropped instead of sent: midn
 
 **Briefing time**:
 The user's daily clock time for the **Briefing**.
+
+**Evening time**:
+The user's daily clock time for the **Evening summary**.
 
 **Digest time**:
 The user's daily clock time for the **Newsletters**, the **Inbox summary** and the **Job digest**.

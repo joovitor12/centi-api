@@ -12,6 +12,7 @@ def data_dir(tmp_path, monkeypatch):
     for name in (
         "CENTI_BRIEFING_AT",
         "CENTI_DIGEST_AT",
+        "CENTI_EVENING_AT",
         "CENTI_RUNTIME",
         "CENTI_MODEL",
         "CENTI_OLLAMA_HOST",
