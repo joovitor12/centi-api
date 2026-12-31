@@ -57,3 +57,45 @@ def test_read_file_stays_inside_the_repo():
     assert review.read_repo_file("../etc/passwd").startswith("refused:")
     assert review.read_repo_file(".env").startswith("refused:")
     assert "Ponytail" in review.read_repo_file("AGENTS.md")
+
+
+def test_first_review_comment_is_created(monkeypatch):
+    calls = []
+
+    def github(method, url, token, body=None):
+        calls.append((method, url, body))
+        return [] if method == "GET" else {}
+
+    monkeypatch.setattr(review, "github", github)
+    review.post_comment("joovitor12/centi-api", "15", "token", "## Ponytail review\n\nLooks good. Ship.")
+    assert [method for method, _url, _body in calls] == ["GET", "POST"]
+    assert calls[1][1].endswith("/repos/joovitor12/centi-api/issues/15/comments")
+
+
+def test_existing_review_comment_is_patched(monkeypatch):
+    calls = []
+
+    def github(method, url, token, body=None):
+        calls.append((method, url, body))
+        if method == "GET":
+            return [
+                {
+                    "id": 9,
+                    "user": {"login": "github-actions[bot]"},
+                    "body": "## Ponytail review\n\nold",
+                }
+            ]
+        return {}
+
+    monkeypatch.setattr(review, "github", github)
+    review.post_comment("joovitor12/centi-api", "15", "token", "## Ponytail review\n\nLooks good. Ship.")
+    assert [method for method, _url, _body in calls] == ["GET", "PATCH"]
+    assert calls[1][1].endswith("/repos/joovitor12/centi-api/issues/comments/9")
+
+
+def test_workflow_runs_the_base_branch_script():
+    text = Path(__file__).resolve().parents[1].joinpath(".github/workflows/ponytail-review.yml").read_text()
+    assert "trusted/.github/scripts/ponytail_review.py" in text
+    assert "python3 .github/scripts/ponytail_review.py" not in text
+    assert "pull_request_target" in text
+

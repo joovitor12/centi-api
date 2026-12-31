@@ -12,8 +12,10 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-SKILL = ROOT / ".agents/skills/ponytail-review/SKILL.md"
+# Skill and this script come from the trusted checkout. REPO_ROOT is the PR tree, read-only data.
+TRUSTED = Path(__file__).resolve().parents[2]
+ROOT = Path(os.environ["REPO_ROOT"]).resolve() if os.environ.get("REPO_ROOT") else TRUSTED
+SKILL = TRUSTED / ".agents/skills/ponytail-review/SKILL.md"
 MODEL = "openai/gpt-5.5"
 OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
 COMMENT_MARK = "## Ponytail review"
