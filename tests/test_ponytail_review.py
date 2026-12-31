@@ -98,4 +98,5 @@ def test_workflow_runs_the_base_branch_script():
     assert "trusted/.github/scripts/ponytail_review.py" in text
     assert "python3 .github/scripts/ponytail_review.py" not in text
     assert "pull_request_target" in text
+    assert "github.event_name == 'pull_request_target'" in text
 
