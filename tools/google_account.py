@@ -18,7 +18,17 @@ CALENDAR_SCOPES = [
     "https://www.googleapis.com/auth/calendar.readonly",
     "https://www.googleapis.com/auth/calendar",
 ]
-GMAIL_SCOPE = ["https://www.googleapis.com/auth/gmail.readonly"]
+GMAIL_READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+GMAIL_COMPOSE_SCOPE = "https://www.googleapis.com/auth/gmail.compose"
+GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send"
+# Reconnect asks for read plus compose. Inbox reads stay on readonly so an old token still works.
+GMAIL_SCOPE = [GMAIL_READ_SCOPE, GMAIL_COMPOSE_SCOPE]
+GMAIL_SEND_SCOPES = {
+    GMAIL_COMPOSE_SCOPE,
+    GMAIL_SEND_SCOPE,
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://mail.google.com/",
+}
 
 
 class GoogleError(RuntimeError):
@@ -57,6 +67,20 @@ def gmail_connected() -> bool:
     return gmail_token_path().is_file()
 
 
+def gmail_token_scopes() -> set[str]:
+    path = gmail_token_path()
+    if not path.is_file():
+        return set()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    scopes = payload.get("scopes") or payload.get("granted_scopes") or []
+    if isinstance(scopes, str):
+        scopes = scopes.split()
+    return {str(scope) for scope in scopes}
+
+
 def seed_from_env() -> None:
     """Write credentials and tokens given as env values to the paths the tools read, unless a file is already there."""
     for env_name, path in (
@@ -85,12 +109,12 @@ def build_calendar(interactive: bool = True) -> CentiCalendarTools:
 
 
 def build_gmail(interactive: bool = True) -> GmailTools:
-    """Read-only Gmail tools."""
+    """Gmail read tools. Sending goes through the Slack draft tools, not these."""
     return GmailTools(
         credentials_path=str(credentials_path()),
         token_path=str(gmail_token_path()),
         auth=_auth(interactive),
-        scopes=GMAIL_SCOPE,
+        scopes=[GMAIL_READ_SCOPE],
         oauth_port=0,
         max_results=12,
         max_body_length=400,

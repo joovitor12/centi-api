@@ -60,4 +60,14 @@ def test_reconnect_scopes_cover_calendar_and_gmail():
         "https://www.googleapis.com/auth/calendar.readonly",
         "https://www.googleapis.com/auth/calendar",
         "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/gmail.compose",
     ]
+
+
+def test_inbox_reads_stay_on_readonly_gmail_scope():
+    tools = google.build_gmail(interactive=False)
+    assert tools.scopes == [google.GMAIL_READ_SCOPE]
+    assert "send_email" not in tools.functions
+    assert "send_email_reply" not in tools.functions
+    assert "apply_label" not in tools.functions
+    assert "trash_message" not in tools.functions
