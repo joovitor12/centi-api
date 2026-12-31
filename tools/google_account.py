@@ -2,7 +2,7 @@
 and plain reads for Centi's own Nudges. Reads never open a browser and raise GoogleError on failure."""
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from os import getenv
 from pathlib import Path
 from typing import Any, Optional
@@ -188,6 +188,54 @@ def event_time(event: dict[str, Any], edge: str = "start") -> Optional[datetime]
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=ZONE)
     return parsed.astimezone(ZONE)
+
+
+def _busy_spans(
+    events: list[dict[str, Any]], start: datetime, end: datetime
+) -> list[tuple[datetime, datetime]]:
+    """Timed events clipped to [start, end). All-day events have no dateTime, so they stay free."""
+    spans: list[tuple[datetime, datetime]] = []
+    for event in events:
+        if event.get("status") == "cancelled":
+            continue
+        busy_start, busy_end = event_time(event, "start"), event_time(event, "end")
+        if busy_start is None or busy_end is None or busy_end <= start or busy_start >= end:
+            continue
+        spans.append((max(busy_start, start), min(busy_end, end)))
+    spans.sort()
+    merged: list[tuple[datetime, datetime]] = []
+    for span_start, span_end in spans:
+        if merged and span_start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], span_end))
+        else:
+            merged.append((span_start, span_end))
+    return merged
+
+
+def free_gaps(
+    events: list[dict[str, Any]], start: datetime, end: datetime
+) -> list[tuple[datetime, datetime]]:
+    """Open intervals in [start, end) that do not overlap a timed event."""
+    gaps: list[tuple[datetime, datetime]] = []
+    cursor = start
+    for busy_start, busy_end in _busy_spans(events, start, end):
+        if busy_start > cursor:
+            gaps.append((cursor, busy_start))
+        cursor = max(cursor, busy_end)
+    if cursor < end:
+        gaps.append((cursor, end))
+    return gaps
+
+
+def first_block(
+    events: list[dict[str, Any]], start: datetime, end: datetime, minutes: int
+) -> Optional[tuple[datetime, datetime]]:
+    """The earliest free stretch long enough for a block of `minutes`, or None."""
+    need = timedelta(minutes=minutes)
+    for gap_start, gap_end in free_gaps(events, start, end):
+        if gap_end - gap_start >= need:
+            return gap_start, gap_start + need
+    return None
 
 
 def inbox_mail(query: str, limit: int = 12) -> list[dict[str, str]]:

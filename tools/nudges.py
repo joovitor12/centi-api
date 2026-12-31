@@ -18,6 +18,7 @@ from db.nudges import (
     postpone_note as postpone_stored,
     set_setting,
 )
+from tools.google_account import GoogleError, build_calendar, calendar_events, first_block, free_gaps
 
 from agno.tools import Toolkit
 
@@ -37,7 +38,12 @@ INSTRUCTIONS = (
     "A clock time still uses remind, not note. "
     "When the user says an item is done or should be dropped, call finish_note with the id, the list number from the evening summary, or enough of the note text. "
     "When the user postpones a note, call postpone_note. Leave due empty to move it to tomorrow, or pass the day they named. "
-    "Do not create a calendar event for a loose note, and do not store that task only in long-term memory."
+    "Do not store a loose note only in long-term memory. "
+    "When the user asks to plan the day, or to put a due note on the calendar, call propose_note_block. "
+    "Default the block to 30 minutes unless they name a duration. Propose the time and wait. "
+    "Call create_note_block only after they agree. Do not create a block unless they asked. "
+    "Do not move or delete existing meetings to make room. If there is no gap before the day ends, say so. "
+    "The note stays open until finish_note; the calendar event is only the time block."
 )
 
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -118,6 +124,48 @@ def evening_at() -> str:
     return daily_time(get_setting("evening_at"), "CENTI_EVENING_AT", "18:00")
 
 
+def _due_note(named: str) -> tuple[Optional[dict], Optional[str]]:
+    key = named.strip()
+    if not key:
+        return None, "Say which note to put on the calendar."
+    rows = open_notes()
+    by_id = [row for row in rows if row["id"] == key]
+    if by_id:
+        note = by_id[0]
+    else:
+        folded = key.casefold()
+        exact = [row for row in rows if row["text"].casefold() == folded]
+        partial = exact or [row for row in rows if folded in row["text"].casefold()]
+        if len(partial) > 1:
+            return None, "More than one open note matches. Name one by id."
+        if not partial:
+            return None, f"No open note matches {key}."
+        note = partial[0]
+    if not note.get("due_on"):
+        return None, "That note has no due day."
+    return note, None
+
+
+def _block_window(note: dict, day: str) -> tuple[Optional[tuple[datetime, datetime]], Optional[str]]:
+    try:
+        chosen = parse_due(day) if day.strip() else note["due_on"]
+    except ValueError as error:
+        return None, str(error)
+    if not chosen:
+        return None, "That note has no due day."
+    now = datetime.now(ZONE)
+    if date.fromisoformat(chosen) < now.date():
+        chosen = now.date().isoformat()
+    # shortcut: an empty future day can propose from midnight, add working hours if that becomes a problem
+    start = datetime.fromisoformat(chosen).replace(tzinfo=ZONE)
+    end = start + timedelta(days=1)
+    if start.date() == now.date():
+        start = max(start, now.replace(second=0, microsecond=0))
+    if start >= end:
+        return None, "No free gap left before that day ends."
+    return (start, end), None
+
+
 class NudgeTools(Toolkit):
     def __init__(self) -> None:
         super().__init__(name="nudges", instructions=INSTRUCTIONS, add_instructions=True, tools=[])
@@ -130,6 +178,8 @@ class NudgeTools(Toolkit):
         self.register(self.list_notes)
         self.register(self.finish_note)
         self.register(self.postpone_note)
+        self.register(self.propose_note_block)
+        self.register(self.create_note_block)
 
     def remind(self, when: str, message: str) -> str:
         """Send a Slack message at a specific time.
@@ -264,3 +314,90 @@ class NudgeTools(Toolkit):
                 return json.dumps({"error": "More than one open note matches. Postpone one by id.", "notes": error.candidates})
             return json.dumps({"error": f"No open note matches {key}."})
         return json.dumps({"postponed": note["id"], "text": note["text"], "due_on": note["due_on"]})
+
+    def propose_note_block(self, note: str, day: str = "", minutes: int = 30) -> str:
+        """Find a free gap for a due note. Does not create a calendar event.
+
+        Args:
+            note (str): The note id, or enough of its text to match one open note.
+            day (str): Day to place it. YYYY-MM-DD or a weekday. Empty uses the note's due day.
+            minutes (int): Block length. Default 30.
+        """
+        found, error = _due_note(note)
+        if error:
+            return json.dumps({"error": error})
+        if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes < 1:
+            return json.dumps({"error": "Block length must be a positive number of minutes."})
+        window, window_error = _block_window(found, day)
+        if window_error or window is None:
+            return json.dumps({"error": window_error})
+        start, end = window
+        try:
+            events = calendar_events(start, end, limit=20)
+        except GoogleError as failure:
+            return json.dumps({"error": str(failure)})
+        block = first_block(events, start, end, minutes)
+        if block is None:
+            return json.dumps({"error": "No free gap left before that day ends."})
+        block_start, block_end = block
+        return json.dumps(
+            {
+                "note_id": found["id"],
+                "title": found["text"],
+                "start": block_start.isoformat(timespec="seconds"),
+                "end": block_end.isoformat(timespec="seconds"),
+                "minutes": minutes,
+                "created": False,
+            }
+        )
+
+    def create_note_block(self, note: str, start: str, end: str) -> str:
+        """Create the calendar time block for a due note after the user agrees. The note stays open.
+
+        Args:
+            note (str): The note id, or enough of its text to match one open note.
+            start (str): Block start, ISO datetime in America/Sao_Paulo.
+            end (str): Block end, ISO datetime in America/Sao_Paulo.
+        """
+        found, error = _due_note(note)
+        if error:
+            return json.dumps({"error": error})
+        try:
+            block_start = parse_when(start)
+            block_end = parse_when(end)
+        except ValueError as failure:
+            return json.dumps({"error": str(failure)})
+        if block_end <= block_start:
+            return json.dumps({"error": "The block must end after it starts."})
+        day_start = block_start.replace(hour=0, minute=0, second=0, microsecond=0)
+        day_end = day_start + timedelta(days=1)
+        if block_end > day_end:
+            return json.dumps({"error": "The block must finish before the day ends."})
+        try:
+            events = calendar_events(day_start, day_end, limit=20)
+        except GoogleError as failure:
+            return json.dumps({"error": str(failure)})
+        if not any(gap_start <= block_start and block_end <= gap_end for gap_start, gap_end in free_gaps(events, day_start, day_end)):
+            return json.dumps({"error": "That time overlaps an existing event."})
+        raw = build_calendar(interactive=False).create_event(
+            start_date=block_start.strftime("%Y-%m-%dT%H:%M:%S"),
+            end_date=block_end.strftime("%Y-%m-%dT%H:%M:%S"),
+            title=found["text"],
+            timezone=ZONE.key,
+        )
+        try:
+            created = json.loads(raw)
+        except (TypeError, ValueError):
+            return json.dumps({"error": "Calendar create returned an unreadable reply."})
+        if not isinstance(created, dict) or created.get("error"):
+            return json.dumps({"error": (created.get("error") if isinstance(created, dict) else None) or "Could not create the calendar block."})
+        return json.dumps(
+            {
+                "note_id": found["id"],
+                "title": found["text"],
+                "event_id": created.get("id"),
+                "start": block_start.isoformat(timespec="seconds"),
+                "end": block_end.isoformat(timespec="seconds"),
+                "status": "open",
+            }
+        )
