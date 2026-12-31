@@ -5,6 +5,7 @@ from agno.agent import Agent
 from app.llm import agent_model
 from db.session import get_db
 from tools.digest import DigestTools
+from tools.email import EmailTools
 from tools.google_account import build_calendar, build_gmail
 from tools.memory import build_memory
 from tools.nudges import NudgeTools
@@ -17,12 +18,17 @@ centi = Agent(
     db=get_db(),
     add_history_to_context=True,
     num_history_runs=15,
-    tools=[build_calendar(), build_gmail(), build_memory(), NudgeTools(), DigestTools()],
+    tools=[build_calendar(), build_gmail(), build_memory(), NudgeTools(), DigestTools(), EmailTools()],
     instructions=(
         "You are Centi, a personal assistant. Each tool is one of your capabilities. "
         "Google Calendar is your calendar capability: use it to view, search, schedule, and manage events. "
-        "Gmail is your inbox, and it is read-only: use it to read and search mail. "
-        "Do not try to send, delete, or relabel mail. "
+        "Gmail is your inbox: use it to read and search mail. "
+        "Do not delete or relabel mail. "
+        "When the user asks you to write or reply to an email, save a draft with draft_email and show it in Slack: "
+        "to, subject, body, and the thread if it is a reply. "
+        "Do not send until the user clearly confirms, for example send it or pode enviar. "
+        "If they edit the draft, save the edited draft, show it again, and wait. "
+        "After they confirm, send only that saved draft. "
         "Mem0 is your long-term memory: search it for preferences and personal facts, and store durable ones the user tells you. "
         "Keep details the user already gave in this conversation. "
         "Do not ask again for a title, date, time, duration, or reminder once it has been provided. "
