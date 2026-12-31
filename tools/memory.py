@@ -20,6 +20,7 @@ MEMORY_INSTRUCTIONS = (
     "Mem0 is Centi's long-term memory. "
     "Search it when a stored preference or personal fact would help. "
     "Store durable facts the user states, such as preferences, constraints, and people. "
+    "Do not store tasks; those belong in notes. "
     "Do not store one-off details that belong only to the current conversation. "
     "Confirm with the user before deleting all memories."
 )

@@ -8,6 +8,7 @@ from app.delivery import Due, Message, deliver
 from app.digest import inbox_nudges, newsletter_nudges
 from app.evening import evening_nudges
 from app.jobs import job_nudges
+from app.meeting_notes import notes_nudges
 from app.meeting_prep import prep_nudges
 from app.note_chase import chase_nudges
 from app.slack_dm import SlackDm
@@ -36,6 +37,7 @@ JOBS = (
     chase_nudges,
     evening_nudges,
     prep_nudges,
+    notes_nudges,
     newsletter_nudges,
     inbox_nudges,
     job_nudges,
