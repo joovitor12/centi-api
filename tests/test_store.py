@@ -1,3 +1,5 @@
+from datetime import date
+
 import pytest
 
 from db.nudges import (
@@ -8,7 +10,9 @@ from db.nudges import (
     add_theme,
     finish_note,
     list_themes,
+    notes_to_chase,
     open_notes,
+    postpone_note,
     remove_theme,
 )
 
@@ -30,6 +34,21 @@ def test_a_note_is_finished_by_id_or_by_a_unique_bit_of_its_text():
         finish_note("groceries")
     assert missing.value.candidates == []
     assert [note["id"] for note in open_notes()] == ["n3", "n4"]
+
+
+def test_a_note_is_finished_or_postponed_by_its_open_list_number():
+    add_note("n1", "Pay rent", "2026-12-12")
+    add_note("n2", "Read book")
+
+    postponed = postpone_note("1", "2026-12-13")
+    assert postponed["id"] == "n1"
+    assert postponed["due_on"] == "2026-12-13"
+    assert [note["id"] for note in open_notes()] == ["n1", "n2"]
+    assert notes_to_chase(date(2026, 12, 12)) == []
+    assert [note["id"] for note in notes_to_chase(date(2026, 12, 13))] == ["n1"]
+
+    assert finish_note("2")["text"] == "Read book"
+    assert [note["id"] for note in open_notes()] == ["n1"]
 
 
 def test_themes_are_unique_ignoring_case_and_capped():

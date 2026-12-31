@@ -30,13 +30,14 @@ def _event_line(event: dict[str, Any]) -> str:
     return line
 
 
-def _calendar_lines(now: datetime) -> list[str]:
-    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+def _calendar_lines(now: datetime, day: date | None = None) -> list[str]:
+    target = day or now.date()
+    start = datetime(target.year, target.month, target.day, tzinfo=now.tzinfo)
     end = start + timedelta(days=1)
     try:
         events = calendar_events(start, end)
     except GoogleError as error:
-        log_error(f"Briefing: {error}")
+        log_error(f"Calendar: {error}")
         return ["• Could not read the calendar."]
     lines = [line for line in (_event_line(event) for event in events) if line]
     return lines or ["• Nothing scheduled."]
