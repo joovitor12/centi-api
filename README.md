@@ -24,3 +24,17 @@ A local run needs Ollama already serving those models, Python 3.12, `uv sync`, S
 ```
 CENTI_RUNTIME=local uv run python -m app.server
 ```
+
+## Laptop updater
+
+On the self-hosted laptop, `scripts/centi-update.sh` fetches `origin/main` every 2 minutes. If the checkout is on `main`, the working tree is clean, and `main` is behind, it fast-forwards, runs `uv sync --frozen`, restarts the API, and checks `GET /health`. A dirty tree, a failed pull, a failed install, or a failed health check leaves or restores the previous running version. The script logs to `~/.local/state/centi/update.log` and does not print secrets.
+
+Install the user timer, which does not need sudo:
+
+```
+install -m 755 scripts/centi-update.sh ~/.local/bin/centi-update
+mkdir -p ~/.config/systemd/user
+cp deploy/centi-update.service deploy/centi-update.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now centi-update.timer
+```
