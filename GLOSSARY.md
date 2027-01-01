@@ -33,7 +33,7 @@ A **Nudge** sent shortly before a calendar event, with who is in it, how to join
 A **Nudge** sent after a calendar event ends, asking a question that fits that event. Each action the user names is saved as a **Note**. A durable fact is stored in **Memory** only when it is a fact rather than a task.
 
 **Newsletter**:
-A PDF **Nudge** about one **Theme** for one day, written only from that day's headlines.
+A PDF **Nudge** about one **Theme** for one day, written from that day's headlines and the article text that could be read.
 _Avoid_: digest
 
 **Inbox summary**:

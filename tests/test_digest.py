@@ -10,6 +10,11 @@ from db.nudges import add_theme
 from tools.google_account import GoogleError
 from tests.conftest import at
 
+
+def _offline(*args, **kwargs):
+    raise TimeoutError("offline")
+
+
 HEADLINES = {
     "Artificial intelligence": [
         {"title": "Labs ship new models", "source": "Example News", "link": "https://example.com/a"},
@@ -22,6 +27,7 @@ HEADLINES = {
 @pytest.fixture(autouse=True)
 def fake_world(monkeypatch):
     monkeypatch.setattr(app.newsletter, "headlines", lambda theme, limit: HEADLINES[theme][:limit])
+    monkeypatch.setattr(app.newsletter, "urlopen", _offline)
     reply = json.dumps({"overview": "Models and rules dominate.", "summaries": ["New models.", "Rules again."]})
     monkeypatch.setattr(app.newsletter, "complete", lambda prompt, max_tokens: reply)
 
@@ -69,6 +75,73 @@ def test_a_newsletter_survives_an_unusable_model_reply(monkeypatch):
 
     assert letter.overview == ""
     assert [story.title for story in letter.stories] == ["Labs ship new models", "Regulators weigh AI rules — again"]
+    assert app.newsletter.render_pdf(letter).startswith(b"%PDF")
+
+
+class _Headers:
+    def get_content_charset(self):
+        return "utf-8"
+
+
+class _Page:
+    def __init__(self, html: str, url: str) -> None:
+        self._html = html.encode()
+        self._url = url
+        self.headers = _Headers()
+
+    def read(self, size: int = -1) -> bytes:
+        return self._html if size < 0 else self._html[:size]
+
+    def geturl(self) -> str:
+        return self._url
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def test_a_readable_article_is_summarized_and_a_failed_fetch_keeps_the_headline(monkeypatch):
+    article = (
+        "<html><body><p>OpenAI released a model that cuts inference cost in half for enterprise "
+        "customers who run agents in production, according to the lab's own measurements on a "
+        "shared benchmark of tool-using tasks published with the announcement this morning.</p>"
+        "<p>The company said the cheaper serving path is already available to API customers and "
+        "that older models stay online for teams that have not switched yet this quarter.</p>"
+        "</body></html>"
+    )
+    items = HEADLINES["Artificial intelligence"]
+
+    def urlopen(request, timeout=0):
+        url = request.full_url
+        if url.endswith("/a"):
+            return _Page(article, url)
+        raise TimeoutError("slow")
+
+    prompts = []
+
+    def complete(prompt, max_tokens):
+        prompts.append(prompt)
+        return json.dumps(
+            {
+                "overview": "Labs cut serving cost while regulators still weigh rules.",
+                "summaries": [
+                    "OpenAI released a model that cuts inference cost in half for enterprise customers.",
+                    "Regulators weigh AI rules.",
+                ],
+            }
+        )
+
+    monkeypatch.setattr(app.newsletter, "urlopen", urlopen)
+    monkeypatch.setattr(app.newsletter, "complete", complete)
+    letter = app.newsletter.write_newsletter("Artificial intelligence", at(12, 8).date(), items)
+
+    assert "cuts inference cost in half" in prompts[0]
+    assert "Regulators weigh AI rules" in prompts[0]
+    assert "Article text could not be read" in prompts[0]
+    assert letter.stories[0].summary.startswith("OpenAI released a model")
+    assert [story.title for story in letter.stories] == [item["title"] for item in items]
     assert app.newsletter.render_pdf(letter).startswith(b"%PDF")
 
 

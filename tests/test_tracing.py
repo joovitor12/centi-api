@@ -9,6 +9,10 @@ from app.tracing import mask_text, setup_tracing
 from tests.conftest import at
 
 
+def _offline(*args, **kwargs):
+    raise TimeoutError("offline")
+
+
 def test_masking_hides_tokens_and_email_names():
     text = "token xoxb-123-456-abcDEF key sk-or-v1-abcdefghijklmnopqrstuv from ana.silva@example.com"
 
@@ -56,6 +60,8 @@ def test_a_long_conversation_keeps_its_input(exporter):
 def test_a_newsletter_is_one_named_trace_with_masked_data(exporter, monkeypatch):
     items = [{"title": "Labs ship models", "source": "Example", "link": "https://example.com/a?mail=ana@example.com"}]
     monkeypatch.setattr(app.newsletter, "headlines", lambda theme, limit: items)
+    monkeypatch.setattr(app.newsletter, "urlopen", _offline)
+
     monkeypatch.setattr(
         app.newsletter,
         "complete",
@@ -67,12 +73,14 @@ def test_a_newsletter_is_one_named_trace_with_masked_data(exporter, monkeypatch)
     app.tracing.flush_tracing()
 
     spans = {span.name: span for span in exporter.get_finished_spans()}
-    root, step = spans["write-newsletter"], spans["fetch-headlines"]
-    assert step.parent.span_id == root.context.span_id
+    root, headlines_step, articles_step = spans["write-newsletter"], spans["fetch-headlines"], spans["fetch-articles"]
+    assert headlines_step.parent.span_id == root.context.span_id
+    assert articles_step.parent.span_id == root.context.span_id
     assert root.parent is None
     assert root.attributes["langfuse.observation.type"] == "chain"
-    assert step.attributes["langfuse.observation.type"] == "retriever"
+    assert headlines_step.attributes["langfuse.observation.type"] == "retriever"
+    assert articles_step.attributes["langfuse.observation.type"] == "retriever"
     assert "Models shipped." in root.attributes["langfuse.observation.output"]
     assert root.attributes["langfuse.environment"] == "development"
     assert "nudge" in root.attributes["langfuse.trace.tags"]
-    assert "ana@example.com" not in step.attributes["langfuse.observation.output"]
+    assert "ana@example.com" not in headlines_step.attributes["langfuse.observation.output"]
