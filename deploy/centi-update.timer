@@ -1,0 +1,11 @@
+[Unit]
+Description=Check origin/main and update Centi API
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=2min
+Persistent=true
+Unit=centi-update.service
+
+[Install]
+WantedBy=timers.target
